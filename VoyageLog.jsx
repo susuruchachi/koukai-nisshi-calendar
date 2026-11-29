@@ -20,7 +20,7 @@ const emptyForm = (dateStr) => ({
   notes: '',
   recurrence: emptyRecurrence(),
   excludedDates: [],
-  budget: '', // かかりそうなお金（予算）。貸し借り帳の見通しに入る
+  budget: '', // かかりそうなお金（予算）。すする帳簿の見通しに入る
   income: '', // 入るお金（単発バイトなど）
 });
 // 金額の入力（全角・カンマ・円・「4000+2000」の足し算もOK）→ 数（0 なら null）
@@ -47,7 +47,7 @@ function VoyageLog() {
   const eventsRef = useRef([]);
   eventsRef.current = events;
   const [sync, setSync] = useState(window.VoyageSync ? window.VoyageSync.state() : null);
-  // 貸し借り帳と連携（kashikari-link.js）
+  // すする帳簿と連携（kashikari-link.js）
   const [kl, setKl] = useState(window.KashikariLink ? window.KashikariLink.state() : null);
   const [klCode, setKlCode] = useState('');
   useEffect(() => (window.KashikariLink ? window.KashikariLink.subscribe(setKl) : undefined), []);
@@ -127,7 +127,7 @@ function VoyageLog() {
   // Android アプリ：予定や日記が変わったら、ホーム画面のウィジェットに渡す
   // すするanki の見るだけの予定（URL で購読したカレンダー・グループの予定。sync.js が読む）
   const ankiFeeds = (sync && sync.feeds) || NO_FEEDS;
-  // 貸し借り帳の見るだけの予定（定期の収入・支払い、返す期限、🎟 予定）も、すするanki の見るだけの予定と同じようにカレンダーに出す
+  // すする帳簿の見るだけの予定（定期の収入・支払い、返す期限、🎟 予定）も、すするanki の見るだけの予定と同じようにカレンダーに出す
   const klFeeds = (kl && kl.feedItems) || NO_FEEDS;
   // Googleカレンダーの予定（選んだカレンダー。見るだけ）も
   const gcFeeds = (gc && gc.feedItems) || NO_FEEDS;
@@ -137,9 +137,9 @@ function VoyageLog() {
   const persistRef = useRef(null);
   useEffect(() => { if (window.KoukaiGcal) window.KoukaiGcal.attach(() => eventsRef.current, (next) => (persistRef.current ? persistRef.current(next) : null)); }, []);
   useEffect(() => { if (loaded && window.KoukaiGcal) window.KoukaiGcal.changed(); }, [events, loaded]);
-  // 予算・入るお金のついた予定を、貸し借り帳に送る
+  // 予算・入るお金のついた予定を、すする帳簿に送る
   useEffect(() => { if (loaded && window.KashikariLink) window.KashikariLink.pushKoukai(events); }, [events, loaded, kl && kl.code, kl && kl.ready]);
-  useEffect(() => { if (window.__kashikariLinked) { window.__kashikariLinked = false; showToast('💰 貸し借り帳と連携しました'); } }, []);
+  useEffect(() => { if (window.__kashikariLinked) { window.__kashikariLinked = false; showToast('💰 すする帳簿と連携しました'); } }, []);
   useEffect(() => { if (loaded) koukaiSendWidget(events, diary, feeds); }, [events, diary, feeds, loaded]);
 
   // 日記の欄へ移る（ウィジェットの「できた事を書く」・?view=diary から）
@@ -406,7 +406,7 @@ function VoyageLog() {
     selectDay(todayKey());
   };
 
-  // 見るだけの予定（Google・すするanki・貸し借り帳）を、直せる自分の予定にする（その回だけ）
+  // 見るだけの予定（Google・すするanki・すする帳簿）を、直せる自分の予定にする（その回だけ）
   const copyToMine = (ev) => {
     const d = ev.instanceDate || ev.occurrenceDate || ev.date;
     setForm({ ...emptyForm(d), title: ev.title || '', end: ev.spanEnd && ev.spanEnd > d ? ev.spanEnd : '', allDay: !!ev.allDay,
@@ -642,7 +642,7 @@ function VoyageLog() {
       <div className="w-full max-w-lg">
       {kl && kl.code && kl.warn && kl.warn.label && (
         <div className="mb-3 rounded-xl px-4 py-3" style={{ background: '#3A1F22', border: '1px solid #C0605A', color: '#F2C5C1' }} role="alert">
-          <p className="text-xs leading-relaxed"><b>{kl.warn.label}</b><br />貸し借り帳の見通しより（予定の予算・入るお金・定期の支払いから）。貸し借り帳の「🎟 予定」で、くわしく見られます。</p>
+          <p className="text-xs leading-relaxed"><b>{kl.warn.label}</b><br />すする帳簿の見通しより（予定の予算・入るお金・定期の支払いから）。すする帳簿の「🎟 予定」で、くわしく見られます。</p>
         </div>
       )}
       {apk.ready && !apk.silent && koukaiAppOutdated() && (
@@ -894,7 +894,7 @@ function VoyageLog() {
                       )}
                       {ev.readOnly && ev.source && (
                         <p className="text-[11px] mt-0.5" style={{ color: 'var(--brass-bright)' }}>
-                          {ev.source.kind === 'kashikari' ? '💰 貸し借り帳（見るだけ）'
+                          {ev.source.kind === 'kashikari' ? '💰 すする帳簿（見るだけ）'
                             : ev.source.kind === 'gcal' ? <><span style={{ color: ev.source.color || 'inherit' }}>●</span> {ev.source.name}（Googleカレンダー{ev.gcal && ev.gcal.editable ? '・ここで直せます' : '・見るだけ'}）</>
                             : <>{ev.source.kind === 'group' ? '👪' : '🔗'} {ev.source.name}（すするanki・見るだけ）</>}
                         </p>
@@ -1500,7 +1500,7 @@ function VoyageLog() {
               {(moneyOf(form.budget) || moneyOf(form.income)) && (
                 <p className="text-[11px] -mt-2" style={{ color: 'var(--parchment-dim)' }}>
                   {moneyOf(form.budget) ? `予算 ${yenOf(moneyOf(form.budget))}` : ''}{moneyOf(form.budget) && moneyOf(form.income) ? '・' : ''}{moneyOf(form.income) ? `入る ${yenOf(moneyOf(form.income))}` : ''}
-                  {kl && kl.code ? '（貸し借り帳の見通しに入ります）' : '（「☁️」→「貸し借り帳と連携」すると、貸し借り帳の見通しに入ります）'}
+                  {kl && kl.code ? '（すする帳簿の見通しに入ります）' : '（「☁️」→「すする帳簿と連携」すると、すする帳簿の見通しに入ります）'}
                 </p>
               )}
               </>)}
@@ -1713,21 +1713,21 @@ function VoyageLog() {
               </div>
             )}
             <div className="space-y-2 pt-3 mt-3" style={{ borderTop: '1px solid var(--chart-line)' }}>
-              <p className="text-sm font-medium">💰 貸し借り帳と連携</p>
-              <p className="text-xs" style={{ opacity: 0.8 }}>貸し借り帳の定期の収入・支払い、返す期限、🎟 予定を、カレンダーに出します（見るだけ）。予定に付けた「予算」「入るお金」は、貸し借り帳の見通しに入り、お金が足りなくなりそうなら知らせます。</p>
+              <p className="text-sm font-medium">💰 すする帳簿と連携</p>
+              <p className="text-xs" style={{ opacity: 0.8 }}>すする帳簿の定期の収入・支払い、返す期限、🎟 予定を、カレンダーに出します（見るだけ）。予定に付けた「予算」「入るお金」は、すする帳簿の見通しに入り、お金が足りなくなりそうなら知らせます。</p>
               {kl && kl.code ? (
                 <>
                   <p className="text-xs">
-                    {kl.error ? `⚠️ ${kl.error}` : !kl.ready ? '⏳ つないでいます…' : `✅ 連携しています（貸し借り帳から ${kl.feed.length}件）${kl.feedAt ? `・${new Date(kl.feedAt).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} の分` : ''}`}
+                    {kl.error ? `⚠️ ${kl.error}` : !kl.ready ? '⏳ つないでいます…' : `✅ 連携しています（すする帳簿から ${kl.feed.length}件）${kl.feedAt ? `・${new Date(kl.feedAt).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} の分` : ''}`}
                   </p>
                   <p className="text-[11px]" style={{ opacity: 0.7 }}>{sync && sync.user ? 'ログインしているので、航海日誌のほかの端末にも連携が届きます。' : 'ログインすると、航海日誌のほかの端末にも連携が届きます。'}</p>
-                  <button onClick={() => { window.KashikariLink.clear(); showToast('貸し借り帳との連携をやめました'); }} className="w-full py-2 rounded-lg text-sm" style={{ border: '1px solid var(--chart-line)' }}>連携をやめる</button>
+                  <button onClick={() => { window.KashikariLink.clear(); showToast('すする帳簿との連携をやめました'); }} className="w-full py-2 rounded-lg text-sm" style={{ border: '1px solid var(--chart-line)' }}>連携をやめる</button>
                 </>
               ) : (
                 <>
-                  <p className="text-xs" style={{ opacity: 0.8 }}>貸し借り帳の「📒 自分の帳簿」→「⚙️ 設定」→「航海日誌と連携」の連携コード（またはリンク）を入れてください。</p>
+                  <p className="text-xs" style={{ opacity: 0.8 }}>すする帳簿の「📒 自分の帳簿」→「⚙️ 設定」→「航海日誌と連携」の連携コード（またはリンク）を入れてください。</p>
                   <input type="text" value={klCode} onChange={(e) => setKlCode(e.target.value)} placeholder="連携コード" className="w-full px-3 py-2 rounded-lg text-sm font-mono" style={{ border: '1px solid var(--chart-line)', color: 'var(--ink-deep)' }} />
-                  <button onClick={() => { if (window.KashikariLink && window.KashikariLink.setCode(klCode)) { setKlCode(''); showToast('💰 貸し借り帳と連携しました'); } else showToast('連携コードの形がちがいます', 'error'); }}
+                  <button onClick={() => { if (window.KashikariLink && window.KashikariLink.setCode(klCode)) { setKlCode(''); showToast('💰 すする帳簿と連携しました'); } else showToast('連携コードの形がちがいます', 'error'); }}
                     className="w-full py-2 rounded-lg text-sm font-semibold" style={{ background: 'var(--brass)', color: 'var(--ink-deep)' }}>連携する</button>
                 </>
               )}
