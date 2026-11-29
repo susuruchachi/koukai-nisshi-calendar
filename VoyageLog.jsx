@@ -67,6 +67,8 @@ function VoyageLog() {
   const [diarySaved, setDiarySaved] = useState(false);
   const diarySavedTimer = useRef(null);
   const [reviewOpen, setReviewOpen] = useState(false);
+  // 🔄 更新を確認（app-bridge.js の koukaiCheckUpdates）：null＝まだ / { busy } / { web, webNewer, apk, apkNewer } / { error }
+  const [upd, setUpd] = useState(null);
   // ✅ タスク・🧭 目標（planner.js）。{ id: 中身 }（消したものは { deleted: true, at }）
   const [tab, setTab] = useState('cal'); // cal | tasks | plan
   const [tasksMap, setTasksMap] = useState(() => loadMap(TASKS_KEY));
@@ -560,6 +562,16 @@ function VoyageLog() {
     downloadICS(`${sanitizeFilename(ev.title)}.ics`, ics);
     showToast('.icsを書き出しました');
   };
+
+  const checkUpdates = async (quiet) => {
+    if (!quiet) setUpd({ busy: true });
+    try {
+      const r = await koukaiCheckUpdates();
+      setUpd(quiet && !r.webNewer && !r.apkNewer ? null : r);
+    } catch (e) { if (!quiet) setUpd({ error: e.message || String(e) }); }
+  };
+  // 開いたときに一度、そっと確かめる（新しい版があれば、ボタンに 🆕 を付ける）
+  useEffect(() => { const t = setTimeout(() => checkUpdates(true), 4000); return () => clearTimeout(t); }, []);
 
   const handleExportAll = () => {
     if (events.length === 0) {
@@ -1216,6 +1228,45 @@ function VoyageLog() {
               🤖 Android アプリ（ホーム画面のウィジェット付き）をダウンロード
             </a>
           ) : null}
+
+          {/* いちばん下：バージョンと「更新を確認」 */}
+          <div className="mt-4 pt-3 text-center" style={{ borderTop: '1px solid var(--chart-line)' }} aria-label="バージョン">
+            <p className="text-[11px] font-mono" style={{ color: 'var(--parchment-dim)' }}>
+              ⚓ 航海日誌 ウェブ版 {typeof KOUKAI_VERSION !== 'undefined' ? KOUKAI_VERSION : '?'}
+              {koukaiAppVersion() ? `・アプリ ${koukaiAppVersion()}` : ''}
+            </p>
+            <button
+              onClick={() => checkUpdates(false)}
+              disabled={upd && upd.busy}
+              className="mt-1.5 font-mono text-[11px] px-3 py-1.5 rounded-md"
+              style={{ color: 'var(--brass-bright)', border: '1px solid var(--chart-line)', background: 'transparent' }}
+            >
+              {upd && upd.busy ? '⏳ 確かめています…' : `${upd && (upd.webNewer || upd.apkNewer) ? '🆕 ' : '🔄 '}更新を確認`}
+            </button>
+            {upd && !upd.busy && (
+              <div className="mt-2 text-[11px] space-y-1.5" style={{ color: 'var(--parchment-dim)' }}>
+                {upd.error && <p style={{ color: 'var(--danger)' }}>⚠️ 確かめられませんでした（{upd.error}）。インターネットにつながっているか確かめてください</p>}
+                {upd.webNewer && (
+                  <div>
+                    <p>🆕 新しいウェブ版 {upd.web} があります</p>
+                    <button onClick={() => koukaiApplyWebUpdate()} className="mt-1 px-3 py-1.5 rounded-md text-xs font-semibold" style={{ background: 'var(--brass)', color: 'var(--ink-deep)' }}>読み込み直して新しくする</button>
+                  </div>
+                )}
+                {upd.apkNewer && (
+                  <div>
+                    <p>🆕 新しい Android アプリがあります</p>
+                    {koukaiApkAuto() ? (
+                      <button onClick={() => { koukaiInstallApk(); setUpd({ ...upd, apkStarted: true }); }} className="mt-1 px-3 py-1.5 rounded-md text-xs font-semibold" style={{ background: 'var(--brass)', color: 'var(--ink-deep)' }}>アプリを更新する</button>
+                    ) : (
+                      <a href={ANDROID_APK_URL} className="inline-block mt-1 px-3 py-1.5 rounded-md text-xs font-semibold" style={{ background: 'var(--brass)', color: 'var(--ink-deep)' }}>ダウンロードして入れ直す</a>
+                    )}
+                    {upd.apkStarted && <p className="mt-1">ダウンロードしています。終わると確認が出ます（2回目からは、アプリを閉じたときに自動で入れ替わります）</p>}
+                  </div>
+                )}
+                {!upd.error && !upd.webNewer && !upd.apkNewer && <p>✅ 最新です（ウェブ版 {upd.web || KOUKAI_VERSION}{koukaiAppVersion() ? `・アプリ ${koukaiAppVersion()}` : ''}）</p>}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

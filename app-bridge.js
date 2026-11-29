@@ -15,8 +15,11 @@ function koukaiIsApp() {
 }
 
 // 入っているアプリが古いか（新しい APK があるか）
+// サイトにある、いちばん新しい APK の versionCode（「🔄 更新を確認」でサイトから読んだら、そちら）
+let _koukaiApkLatest = 0;
+const koukaiApkCode = () => Math.max(ANDROID_APK_CODE, _koukaiApkLatest || 0);
 function koukaiAppOutdated() {
-  try { return koukaiIsApp() && window.KoukaiApp.versionCode && window.KoukaiApp.versionCode() < ANDROID_APK_CODE; } catch (e) { return false; }
+  try { return koukaiIsApp() && window.KoukaiApp.versionCode && window.KoukaiApp.versionCode() < koukaiApkCode(); } catch (e) { return false; }
 }
 
 // ウィジェットに渡すもの：
@@ -116,7 +119,7 @@ function koukaiCheckApkUpdate(force) {
   if (!force && Date.now() - _koukaiApkAsked < 4 * 3600000) return;
   _koukaiApkAsked = Date.now();
   koukaiApk.busy = true;
-  try { window.KoukaiApp.apkPrepare(ANDROID_APK_SELF_URL, ANDROID_APK_CODE); } catch (e) { koukaiApk.busy = false; }
+  try { window.KoukaiApp.apkPrepare(ANDROID_APK_SELF_URL, koukaiApkCode()); } catch (e) { koukaiApk.busy = false; }
 }
 window.__koukaiApkReady = function (ok, silent) {
   koukaiApk = { ready: !!ok, silent: !!silent, busy: false };
@@ -184,3 +187,28 @@ function koukaiWebAlarmTick() {
 }
 setInterval(koukaiWebAlarmTick, 30000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(koukaiWebAlarmTick, 500); });
+
+// ---- 🔄 更新を確認（画面のいちばん下）----
+// サイトの version.js（ウェブ版のバージョン）と app-bridge.js（いちばん新しい APK の versionCode）を、キャッシュを使わずに読んでくらべる
+function koukaiAppVersion() {
+  try { return window.KoukaiApp && window.KoukaiApp.version ? String(window.KoukaiApp.version()) : ''; } catch (e) { return ''; }
+}
+async function koukaiCheckUpdates() {
+  const base = window.location.href.split(/[?#]/)[0].replace(/[^/]*$/, '');
+  const get = (f) => fetch(base + f + '?check=' + Date.now(), { cache: 'no-store' }).then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
+  const [v, b] = await Promise.all([get('version.js'), get('app-bridge.js').catch(() => '')]);
+  const web = (v.match(/KOUKAI_VERSION\s*=\s*['"]([^'"]+)['"]/) || [])[1] || '';
+  const apk = Number((b.match(/ANDROID_APK_CODE\s*=\s*(\d+)/) || [])[1] || 0);
+  if (apk) _koukaiApkLatest = apk;
+  const current = typeof KOUKAI_VERSION !== 'undefined' ? KOUKAI_VERSION : '';
+  return {
+    web, webNewer: !!web && web !== current && web > current,
+    apk, apkNewer: koukaiAppOutdated(),
+  };
+}
+// 新しいウェブ版にする：古いキャッシュを消して、読み込み直す（サービスワーカーも新しくする）
+async function koukaiApplyWebUpdate() {
+  try { const regs = navigator.serviceWorker && navigator.serviceWorker.getRegistrations ? await navigator.serviceWorker.getRegistrations() : []; await Promise.all(regs.map((r) => r.update().catch(() => {}))); } catch (e) {}
+  try { const ks = await caches.keys(); await Promise.all(ks.map((k) => caches.delete(k))); } catch (e) {}
+  window.location.reload();
+}
