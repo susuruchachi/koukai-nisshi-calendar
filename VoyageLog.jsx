@@ -1660,7 +1660,7 @@ function VoyageLog() {
               <div className="space-y-2 pt-3 mt-3" style={{ borderTop: '1px solid var(--chart-line)' }} aria-label="Googleカレンダー">
                 <p className="text-sm font-medium">📆 Googleカレンダーと同期</p>
                 <p className="text-xs leading-relaxed" style={{ opacity: 0.8 }}>
-                  航海日誌の予定を、Googleカレンダーの中の「航海日誌」カレンダーに自動で書きます（メインのカレンダーには書きません）。Google でその「航海日誌」カレンダーの予定を直す・足す・消すと、航海日誌にも届きます。
+                  航海日誌の予定を、Googleカレンダーの中の「航海日誌」カレンダー（1つめのアカウント）に自動で書きます（メインのカレンダーには書きません）。Google アカウントはいくつでも足せます。つないだ設定は、同じアカウントでログインしたほかの端末にも届きます。Google でその「航海日誌」カレンダーの予定を直す・足す・消すと、航海日誌にも届きます。
                   下で選んだカレンダー（家族と共有しているものも）の予定もここに出し、書きこめるカレンダーなら ✏️ で直せます。同期するのは、アプリ・ページを開いている間です。
                 </p>
                 {!gc.on ? (
@@ -1684,21 +1684,45 @@ function VoyageLog() {
                         <p style={{ opacity: 0.8 }}>この文を教えてもらえれば直します。</p>
                       </div>
                     )}
-                    {gc.calendars.length > 0 && (
-                      <div className="rounded-lg p-2 space-y-1" style={{ background: 'rgba(60,90,110,0.08)', border: '1px solid var(--chart-line)' }}>
-                        <p className="text-[11px] font-medium" style={{ opacity: 0.8 }}>ここに出すカレンダー</p>
-                        {gc.calendars.filter((c) => c.id !== gc.calId).map((c) => {
-                          const on = (gc.selected || []).includes(c.id);
-                          return (
-                            <label key={c.id} className="flex items-center gap-2 text-xs">
-                              <input type="checkbox" checked={on} onChange={() => window.KoukaiGcal.setSelected(on ? gc.selected.filter((x) => x !== c.id) : [...(gc.selected || []), c.id])} />
-                              <span style={{ color: c.color }}>●</span>
-                              <span className="truncate">{c.name}{c.primary ? '（メイン）' : ''}</span>
-                            </label>
-                          );
-                        })}
+                    {gc.feedFrom === 'shared' && <p className="text-[11px]" style={{ opacity: 0.8 }}>📲 ほかの端末が読んだ Google の予定を出しています（この端末でもつなぐと、ここで読みます）</p>}
+                    {gc.accounts.map((a) => (
+                      <div key={a.email} className="rounded-lg p-2 space-y-1" style={{ background: 'rgba(60,90,110,0.08)', border: '1px solid var(--chart-line)' }} aria-label={`Googleアカウント ${a.email}`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-medium truncate">👤 {a.email}{a.main ? '（メイン：「航海日誌」カレンダー）' : ''}</p>
+                          {!a.main && (
+                            <button onClick={() => { if (window.confirm(`${a.email} の同期をやめますか？`)) { window.KoukaiGcal.removeAccount(a.email); showToast('アカウントを外しました'); } }} className="text-[11px] underline shrink-0" style={{ background: 'transparent', color: '#5B6D7A' }}>外す</button>
+                          )}
+                        </div>
+                        {a.needsAuth && (
+                          <button onClick={() => window.KoukaiGcal.syncNow()} className="w-full text-[11px] py-1.5 rounded-md" style={{ background: 'var(--brass)', color: 'var(--ink-deep)' }}>🔑 このアカウントをつなぎ直す</button>
+                        )}
+                        {a.error && <p className="text-[11px]" style={{ color: 'var(--danger)' }}>⚠️ {a.error}</p>}
+                        {a.calendars.length > 0 ? (
+                          <>
+                            <p className="text-[11px]" style={{ opacity: 0.8 }}>ここに出すカレンダー</p>
+                            {a.calendars.filter((c) => c.id !== gc.calId).map((c) => {
+                              const on = (a.selected || []).includes(c.id);
+                              return (
+                                <label key={c.id} className="flex items-center gap-2 text-xs">
+                                  <input type="checkbox" checked={on} onChange={() => window.KoukaiGcal.setSelected(a.email, on ? a.selected.filter((x) => x !== c.id) : [...(a.selected || []), c.id])} />
+                                  <span style={{ color: c.color }}>●</span>
+                                  <span className="truncate">{c.name}{c.primary ? '（メイン）' : ''}</span>
+                                </label>
+                              );
+                            })}
+                          </>
+                        ) : !a.needsAuth && <p className="text-[11px]" style={{ opacity: 0.7 }}>カレンダーを読んでいます…</p>}
                       </div>
-                    )}
+                    ))}
+                    <button
+                      onClick={async () => {
+                        try { const r = await window.KoukaiGcal.addAccount(); showToast(r.added ? `${r.email} を足しました` : `${r.email} は、もうつないでいます`); }
+                        catch (e) { showToast(`足せませんでした（${e.message}）`, 'error'); }
+                      }}
+                      className="w-full py-2 rounded-lg text-sm" style={{ border: '1px dashed var(--chart-line)' }}
+                    >
+                      ＋ 別の Google アカウントを足す
+                    </button>
                     <div className="flex gap-2">
                       <button onClick={() => window.KoukaiGcal.syncNow()} className="flex-1 py-2 rounded-lg text-sm font-semibold" style={{ background: 'var(--brass)', color: 'var(--ink-deep)' }}>
                         {gc.needsAuth ? 'つなぎ直す' : '🔄 今すぐ同期'}

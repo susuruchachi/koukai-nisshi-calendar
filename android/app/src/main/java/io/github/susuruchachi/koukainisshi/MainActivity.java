@@ -204,8 +204,10 @@ public class MainActivity extends Activity {
     }
 
     // 📆 Googleカレンダーのトークンをウェブ版（gcal.js）に渡す
-    private void gcalResult(String token, String err, boolean needsUi) {
-        String js = "window.__koukaiGcalToken&&window.__koukaiGcalToken(" + JSONObject.quote(token == null ? "" : token) + "," + JSONObject.quote(err == null ? "" : err) + "," + needsUi + ")";
+    private String gcalPendingEmail = "";
+    private void gcalResult(String token, String err, boolean needsUi) { gcalResult(token, err, needsUi, gcalPendingEmail); }
+    private void gcalResult(String token, String err, boolean needsUi, String email) {
+        String js = "window.__koukaiGcalToken&&window.__koukaiGcalToken(" + JSONObject.quote(token == null ? "" : token) + "," + JSONObject.quote(err == null ? "" : err) + "," + needsUi + "," + JSONObject.quote(email == null ? "" : email) + ")";
         runOnUiThread(() -> web.evaluateJavascript(js, null));
     }
 
@@ -296,23 +298,50 @@ public class MainActivity extends Activity {
 
         // ---- 📆 Googleカレンダー（gcal.js から）：Google に許可（スコープ）を頼んで、アクセストークンをもらう ----
         //  一度許可すれば、あとは画面を出さずに何度でももらえる。interactive が false で許可の画面が要るときは needsUi で返す
-        @JavascriptInterface public void gcalAuthorize(String scopes, boolean interactive) {
+        @JavascriptInterface public void gcalAuthorize(String scopes, boolean interactive) { gcalAuthorize(scopes, interactive, ""); }
+        // email：どの Google アカウントで（いくつかのアカウントを同期するとき。空ならいつものアカウント）
+        @JavascriptInterface public void gcalAuthorize(String scopes, boolean interactive, String email) {
+            runOnUiThread(() -> gcalAuthorizeFor(scopes, interactive, email == null ? "" : email));
+        }
+        // ほかの Google アカウントを足す：アカウントを選ぶ画面（Credential Manager）→ そのアカウントで許可をもらう
+        @JavascriptInterface public void gcalAddAccount(String scopes) {
             runOnUiThread(() -> {
                 try {
-                    List<Scope> list = new ArrayList<>();
-                    for (String sc : scopes.split(" ")) if (!sc.isEmpty()) list.add(new Scope(sc));
-                    AuthorizationRequest req = AuthorizationRequest.builder().setRequestedScopes(list).build();
-                    Identity.getAuthorizationClient(MainActivity.this).authorize(req)
-                        .addOnSuccessListener(r -> {
-                            if (r.hasResolution()) {
-                                if (!interactive || r.getPendingIntent() == null) { gcalResult(null, "Googleカレンダーの許可が要ります", true); return; }
-                                try { startIntentSenderForResult(r.getPendingIntent().getIntentSender(), REQ_GCAL, null, 0, 0, 0); }
-                                catch (Exception e) { gcalResult(null, "許可の画面を開けませんでした", true); }
-                            } else gcalResult(r.getAccessToken(), null, false);
-                        })
-                        .addOnFailureListener(e -> gcalResult(null, "Google に断られました（" + e.getMessage() + "）", true));
-                } catch (Exception e) { gcalResult(null, e.getMessage(), true); }
+                    GetSignInWithGoogleOption opt = new GetSignInWithGoogleOption.Builder(getString(R.string.webClientId)).build();
+                    GetCredentialRequest req = new GetCredentialRequest.Builder().addCredentialOption(opt).build();
+                    CredentialManager.create(MainActivity.this).getCredentialAsync(MainActivity.this, req, new CancellationSignal(), bg,
+                        new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
+                            @Override public void onResult(GetCredentialResponse r) {
+                                Credential c = r.getCredential();
+                                try {
+                                    String email = GoogleIdTokenCredential.createFrom(c.getData()).getId(); // id はメールアドレス
+                                    runOnUiThread(() -> gcalAuthorizeFor(scopes, true, email));
+                                } catch (Exception e) { gcalResult(null, "アカウントを読めませんでした", true, ""); }
+                            }
+                            @Override public void onError(GetCredentialException e) { gcalResult(null, "アカウントを選びませんでした", true, ""); }
+                        });
+                } catch (Exception e) { gcalResult(null, e.getMessage(), true, ""); }
             });
+        }
+
+        // そのアカウント（空ならいつものアカウント）で、Googleカレンダーの許可をもらう
+        private void gcalAuthorizeFor(String scopes, boolean interactive, String email) {
+            gcalPendingEmail = email;
+            try {
+                List<Scope> list = new ArrayList<>();
+                for (String sc : scopes.split(" ")) if (!sc.isEmpty()) list.add(new Scope(sc));
+                AuthorizationRequest.Builder rb = AuthorizationRequest.builder().setRequestedScopes(list);
+                if (!email.isEmpty()) rb.setAccount(new android.accounts.Account(email, "com.google"));
+                Identity.getAuthorizationClient(MainActivity.this).authorize(rb.build())
+                    .addOnSuccessListener(r -> {
+                        if (r.hasResolution()) {
+                            if (!interactive || r.getPendingIntent() == null) { gcalResult(null, "Googleカレンダーの許可が要ります", true); return; }
+                            try { startIntentSenderForResult(r.getPendingIntent().getIntentSender(), REQ_GCAL, null, 0, 0, 0); }
+                            catch (Exception e) { gcalResult(null, "許可の画面を開けませんでした", true); }
+                        } else gcalResult(r.getAccessToken(), null, false);
+                    })
+                    .addOnFailureListener(e -> gcalResult(null, "Google に断られました（" + e.getMessage() + "）", true));
+            } catch (Exception e) { gcalResult(null, e.getMessage(), true); }
         }
 
         // ---- 🔔 タスクのアラーム（app-bridge.js の koukaiSetAlarms から） ----

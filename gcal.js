@@ -23,7 +23,7 @@
   const API = 'https://www.googleapis.com/calendar/v3';
   const CAL_NAME = '航海日誌';
   const K = { on: 'koukai-nisshi-gcal-on', sel: 'koukai-nisshi-gcal-sel', cal: 'koukai-nisshi-gcal-calid', pushed: 'koukai-nisshi-gcal-sent',
-    cache: 'koukai-nisshi-gcal-cache', token: 'koukai-nisshi-gcal-token' };
+    cache: 'koukai-nisshi-gcal-cache', token: 'koukai-nisshi-gcal-token', tokens: 'koukai-nisshi-gcal-tokens', cfg: 'koukai-nisshi-gcal-cfg', feedHash: 'koukai-nisshi-gcal-feedhash' };
   const ls = {
     get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
@@ -32,47 +32,83 @@
 
   let getEvents = () => [];
   let applyEvents = null; // VoyageLog の persist（Google で変わった予定を航海日誌に入れる）
-  let token = null; // { value, exp }
-  try { const t = JSON.parse(sessionStorage.getItem(K.token) || 'null'); if (t && t.exp > Date.now() + 60000) token = t; } catch (e) {}
+
+  // ---------- 設定（いくつかの Google アカウント）----------
+  // cfg = { on, accounts: [{ email, selected: [カレンダーid] }], at }。いちばん上のアカウントが「メイン」（「航海日誌」カレンダーを置く）
+  // 航海日誌にログインしていれば、cfg は Firestore（susuru_anki_cal/{uid} の gcalCfg）にも置き、ほかの端末も同じ設定で同期する
+  let cfg = ls.get(K.cfg, null);
+  if (!cfg) cfg = { on: !!ls.get(K.on, false), accounts: [], at: 0, legacySel: ls.get(K.sel, null) }; // 前の版（アカウント1つ・メールアドレスを覚えていない）
+  const mainEmail = () => (cfg.accounts[0] && cfg.accounts[0].email) || '';
+  const rt = {}; // email → { calendars, needsAuth, error }（この端末だけ）
+  const rtOf = (email) => (rt[email] = rt[email] || { calendars: (ls.get(K.cache, {}).cals || {})[email] || [], needsAuth: false, error: '' });
+
   const cache = ls.get(K.cache, {}) || {};
   const st = {
-    on: !!ls.get(K.on, false), needsAuth: false, busy: false, error: '', lastSync: cache.at || 0,
-    calendars: cache.calendars || [], selected: ls.get(K.sel, null), feedItems: [], pushed: 0, calId: ls.get(K.cal, ''),
+    on: !!cfg.on, needsAuth: false, busy: false, error: '', lastSync: cache.at || 0,
+    accounts: [], feedItems: [], pushed: 0, calId: ls.get(K.cal, ''),
     failed: [], // Google に送れなかった予定 [{ title, message }]
     fromGoogle: 0, // 前の同期で Google から航海日誌に入れた数
+    feedFrom: '', // 'here'（この端末で読んだ）・'shared'（ほかの端末が読んだ分）
   };
-  let feed = cache.feed || [];
+  let feed = cache.feed || [], feedAt = cache.feedAt || cache.at || 0;
   const listeners = new Set();
   function emit() {
+    st.on = !!cfg.on;
     st.feedItems = st.on ? feed : [];
     st.pushed = Object.keys((ls.get(K.pushed, {}) || {}).items || {}).length;
+    st.accounts = cfg.accounts.map((a, i) => ({ email: a.email, main: i === 0, selected: a.selected || [], ...rtOf(a.email) }));
+    st.needsAuth = st.on && (st.accounts.some((a) => a.needsAuth) || (!cfg.accounts.length && !!cfg.on));
     const s = { ...st };
     listeners.forEach((fn) => { try { fn(s); } catch (e) {} });
   }
+  function saveCfg() {
+    cfg.at = Date.now();
+    ls.set(K.cfg, cfg);
+    shareCfg();
+  }
+  // ほかの端末へ（Firestore の方が古ければ）。航海日誌の同期がまだつながっていなければ、次の同期のときにもう一度
+  function shareCfg() {
+    const V = window.VoyageSync;
+    if (!V || !V.putExtra || !V.extrasReady || !V.extrasReady() || !cfg.at) return;
+    const r = V.getExtra('gcalCfg');
+    if (r && r.at >= cfg.at) return;
+    V.putExtra('gcalCfg', { on: !!cfg.on, accounts: cfg.accounts.map((a) => ({ email: a.email, selected: a.selected || [] })), at: cfg.at });
+  }
   const isApp = () => !!(window.KoukaiApp && window.KoukaiApp.gcalAuthorize);
 
-  // ---------- トークン ----------
-  function keepToken(value, seconds) {
-    token = { value, exp: Date.now() + Math.max(60, (seconds || 3600) - 120) * 1000 };
-    try { sessionStorage.setItem(K.token, JSON.stringify(token)); } catch (e) {}
+  // ---------- トークン（アカウントごと。この端末の中だけ：sessionStorage）----------
+  // まだどのアカウントか分からないトークン（はじめて・アカウントを足すとき）は '?' に置き、カレンダーの一覧のメイン（＝メールアドレス）で見分ける
+  let tokens = {};
+  try { tokens = JSON.parse(sessionStorage.getItem(K.tokens) || '{}') || {}; } catch (e) {}
+  try { const t = JSON.parse(sessionStorage.getItem(K.token) || 'null'); if (t && t.value && !tokens['?'] && !Object.keys(tokens).length) tokens['?'] = t; } catch (e) {}
+  const saveTokens = () => { try { sessionStorage.setItem(K.tokens, JSON.stringify(tokens)); } catch (e) {} };
+  function keepToken(email, value, seconds) {
+    tokens[email || '?'] = { value, exp: Date.now() + Math.max(60, (seconds || 3600) - 120) * 1000 };
+    saveTokens();
   }
-  function dropToken() { token = null; try { sessionStorage.removeItem(K.token); } catch (e) {} }
+  function dropToken(email) { delete tokens[email || '?']; saveTokens(); }
+  const validToken = (email) => { const t = tokens[email || '?']; return t && t.exp > Date.now() ? t.value : ''; };
 
   let nativeWait = null;
-  window.__koukaiGcalToken = (value, err, needsUi) => {
+  // Android アプリ（・iOS のアプリ）から：value（トークン）, err, needsUi, email（アプリが分かるとき）
+  window.__koukaiGcalToken = (value, err, needsUi, email) => {
     const w = nativeWait; nativeWait = null;
     if (!w) return;
-    if (value) { keepToken(value, 3600); w.resolve(value); } else w.reject(Object.assign(new Error(err || 'Google に断られました'), { needsUi: !!needsUi }));
+    if (value) w.resolve({ value, email: email || '' }); else w.reject(Object.assign(new Error(err || 'Google に断られました'), { needsUi: !!needsUi }));
   };
-  function nativeToken(interactive) {
+  function nativeToken(interactive, email, add) {
     return new Promise((resolve, reject) => {
       nativeWait = { resolve, reject };
-      try { window.KoukaiApp.gcalAuthorize(SCOPES.join(' '), !!interactive); } catch (e) { nativeWait = null; reject(e); }
+      try {
+        // アカウントを足す：アプリがアカウントを選ぶ画面を出す（1.10.0 から）。古いアプリは、いつものアカウント
+        if (add && window.KoukaiApp.gcalAddAccount) window.KoukaiApp.gcalAddAccount(SCOPES.join(' '));
+        else window.KoukaiApp.gcalAuthorize(SCOPES.join(' '), !!interactive, email || '');
+      } catch (e) { nativeWait = null; reject(e); }
       setTimeout(() => { if (nativeWait) { nativeWait = null; reject(new Error('時間切れ')); } }, 120000);
     });
   }
 
-  let gisLoading = null, tokenClient = null;
+  let gisLoading = null;
   function loadGis() {
     if (window.google && google.accounts && google.accounts.oauth2) return Promise.resolve();
     if (gisLoading) return gisLoading;
@@ -84,72 +120,123 @@
     });
     return gisLoading;
   }
-  async function webToken() {
+  async function webToken(email, add) {
     await loadGis();
     return new Promise((resolve, reject) => {
-      tokenClient = google.accounts.oauth2.initTokenClient({
-        client_id: CLIENT_ID, scope: SCOPES.join(' '), prompt: '',
+      const client = google.accounts.oauth2.initTokenClient({
+        client_id: CLIENT_ID, scope: SCOPES.join(' '), prompt: add ? 'select_account' : '', ...(email ? { hint: email } : {}),
         callback: (r) => {
           if (r && r.access_token) {
             if (!google.accounts.oauth2.hasGrantedAllScopes(r, ...SCOPES)) { reject(new Error('Googleカレンダーの許可が足りません（すべてにチェックを入れてください）')); return; }
-            keepToken(r.access_token, Number(r.expires_in) || 3600); resolve(r.access_token);
+            resolve({ value: r.access_token, seconds: Number(r.expires_in) || 3600 });
           } else reject(new Error((r && (r.error_description || r.error)) || 'Google に断られました'));
         },
         error_callback: (e) => reject(new Error((e && (e.message || e.type)) || 'Google の画面を開けませんでした')),
       });
-      tokenClient.requestAccessToken();
+      client.requestAccessToken();
     });
   }
 
   // ---- スマホのブラウザ：ページごと Google に移って、許可をもらって戻ってくる ----
   const isMobileBrowser = () => /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') && !isApp();
   function returnUrl() { return location.origin + location.pathname.replace(/index\.html$/, ''); }
-  function redirectForToken() {
+  function redirectForToken(email, add) {
     const state = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
-    try { sessionStorage.setItem('koukai-nisshi-gcal-state', state); } catch (e) {}
+    try { sessionStorage.setItem('koukai-nisshi-gcal-state', JSON.stringify({ state, email: email || '', add: !!add })); } catch (e) {}
     const q = new URLSearchParams({ client_id: CLIENT_ID, redirect_uri: returnUrl(), response_type: 'token', scope: SCOPES.join(' '), include_granted_scopes: 'true', state });
-    // ログインしている航海日誌のアカウントを先に選んでおく（同じ Google アカウントなら、アカウントを選ぶ画面をとばせる）
-    try { const u = window.VoyageSync && window.VoyageSync.state().user; if (u && u.email) q.set('login_hint', u.email); } catch (e) {}
+    if (add) q.set('prompt', 'select_account');
+    else {
+      // そのアカウント（はじめては、ログインしている航海日誌のアカウント）を先に選んでおく
+      let hint = email;
+      try { if (!hint) { const u = window.VoyageSync && window.VoyageSync.state().user; hint = u && u.email; } } catch (e) {}
+      if (hint) q.set('login_hint', hint);
+    }
     location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + q.toString());
     return new Promise(() => {}); // ページが移るので、ここでは終わらない
   }
-  // 戻ってきたとき：URL の #access_token=… を受け取る（合言葉 state が同じときだけ）。受け取ったら URL から消す
+  // 戻ってきたとき：URL の #access_token=… を受け取る（合言葉 state が同じときだけ）。受け取ったら URL から消す。
+  // どのアカウントかは、次の同期でカレンダーの一覧から見分ける（'?' に置く）
+  let pendingAdd = false;
   (function takeRedirect() {
     if (!/access_token=|error=/.test(location.hash || '')) return;
     const h = new URLSearchParams(location.hash.slice(1));
-    let want = '';
-    try { want = sessionStorage.getItem('koukai-nisshi-gcal-state') || ''; sessionStorage.removeItem('koukai-nisshi-gcal-state'); } catch (e) {}
+    let want = null;
+    try { const raw = sessionStorage.getItem('koukai-nisshi-gcal-state') || ''; want = raw.startsWith('{') ? JSON.parse(raw) : { state: raw }; sessionStorage.removeItem('koukai-nisshi-gcal-state'); } catch (e) {}
     try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
-    if (!want || h.get('state') !== want) return;
+    if (!want || !want.state || h.get('state') !== want.state) return;
     if (h.get('access_token')) {
       const granted = (h.get('scope') || '').split(' ');
-      if (SCOPES.every((sc) => granted.includes(sc))) { keepToken(h.get('access_token'), Number(h.get('expires_in')) || 3600); st.on = true; ls.set(K.on, true); }
+      if (SCOPES.every((sc) => granted.includes(sc))) { keepToken('?', h.get('access_token'), Number(h.get('expires_in')) || 3600); cfg.on = true; pendingAdd = !!want.add || !cfg.accounts.length; }
       else st.error = 'Googleカレンダーの許可が足りません（すべてにチェックを入れてください）';
     } else st.error = h.get('error') === 'access_denied' ? 'Googleカレンダーの許可がもらえませんでした' : 'Google に断られました（' + h.get('error') + '）';
   })();
 
-  // interactive：ボタンを押したとき（許可の画面を出してよい）。そうでなければ、画面を出さずに取れるときだけ
-  async function getToken(interactive) {
-    if (token && token.exp > Date.now()) return token.value;
-    if (isApp()) return nativeToken(interactive);
+  // そのアカウントのトークン。interactive：ボタンを押したとき（許可の画面を出してよい）。add：アカウントを選ぶ画面から
+  // 返す：{ value, email }（email はアプリが教えてくれたときだけ。分からなければ ''）
+  async function fetchToken(email, interactive, add) {
+    if (!add) { const v = validToken(email); if (v) return { value: v, email }; }
+    if (isApp()) return nativeToken(interactive, email, add);
     if (!interactive) throw Object.assign(new Error('つなぎ直してください'), { needsUi: true });
-    return isMobileBrowser() ? redirectForToken() : webToken();
+    if (isMobileBrowser()) return redirectForToken(email, add);
+    const r = await webToken(email, add);
+    return { value: r.value, email: '', seconds: r.seconds };
+  }
+  // トークン → そのアカウントのメールアドレス（カレンダーの一覧のメイン）とカレンダーの一覧
+  async function identify(value) {
+    const items = [];
+    let page = '';
+    for (let g = 0; g < 5; g++) {
+      const r = await fetch(`${API}/users/me/calendarList?maxResults=250${page ? '&pageToken=' + encodeURIComponent(page) : ''}`, { headers: { Authorization: 'Bearer ' + value } });
+      if (r.status === 401 || r.status === 403) throw Object.assign(new Error('許可をもらい直してください'), { needsUi: true });
+      const j = await r.json();
+      if (!r.ok) throw new Error((j && j.error && j.error.message) || 'HTTP ' + r.status);
+      (j.items || []).forEach((c) => items.push({ id: c.id, name: c.summaryOverride || c.summary || c.id, color: c.backgroundColor || '#7FB69E', primary: !!c.primary, owner: c.accessRole === 'owner', canEdit: c.accessRole === 'owner' || c.accessRole === 'writer' }));
+      if (!j.nextPageToken) break; page = j.nextPageToken;
+    }
+    const prim = items.find((c) => c.primary);
+    return { email: (prim && prim.id) || '', calendars: items };
+  }
+  // アカウントを足す（はじめてつなぐときも）。分かったアカウントの email を返す
+  function addAccountWith(email, value, calendars, seconds) {
+    keepToken(email, value, seconds || 3600);
+    rtOf(email).calendars = calendars; rtOf(email).needsAuth = false; rtOf(email).error = '';
+    if (!cfg.accounts.find((a) => a.email === email)) {
+      const sel = cfg.legacySel && !cfg.accounts.length ? cfg.legacySel : calendars.filter((c) => c.primary).map((c) => c.id);
+      cfg.accounts.push({ email, selected: sel });
+      delete cfg.legacySel;
+      saveCfg();
+    }
+    return email;
+  }
+  // トークンを、どのアカウントのものか見分けて、そのアカウントに置く
+  async function adopt(tok, add) {
+    const who = await identify(tok.value);
+    if (!who.email) throw new Error('Google のアカウントが分かりませんでした');
+    const known = cfg.accounts.find((a) => a.email === who.email);
+    if (known || add || !cfg.accounts.length) addAccountWith(who.email, tok.value, who.calendars, tok.seconds);
+    return who.email;
   }
 
   // ---------- Google Calendar API ----------
-  async function api(path, opts = {}) {
-    const t = await getToken(false);
+  // who：どのアカウントで（はじめはメイン）。トークンが無ければ、画面を出さずに取れるときだけ取る（アプリ）
+  async function api(path, opts = {}, who) {
+    const email = who || mainEmail();
+    let t = validToken(email);
+    if (!t) {
+      const tok = await fetchToken(email, false, false);
+      keepToken(tok.email || email, tok.value, tok.seconds || 3600); t = tok.value;
+    }
     const r = await fetch(API + path, {
       method: opts.method || 'GET',
       headers: { Authorization: 'Bearer ' + t, ...(opts.body ? { 'Content-Type': 'application/json' } : {}) },
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     });
-    if (r.status === 401) { dropToken(); throw Object.assign(new Error('Google のログインが切れました'), { needsUi: true }); }
+    if (r.status === 401) { dropToken(email); throw Object.assign(new Error('Google のログインが切れました'), { needsUi: true }); }
     if (r.status === 403) {
       const j0 = await r.clone().json().catch(() => null);
       const reason = j0 && j0.error && ((j0.error.errors || [])[0] || {}).reason;
       // 前の許可（calendar.events.readonly）のままのとき：許可をもらい直す
-      if (reason === 'insufficientPermissions' || /insufficient/i.test((j0 && j0.error && j0.error.message) || '')) { dropToken(); throw Object.assign(new Error('許可をもらい直してください'), { needsUi: true }); }
+      if (reason === 'insufficientPermissions' || /insufficient/i.test((j0 && j0.error && j0.error.message) || '')) { dropToken(email); throw Object.assign(new Error('許可をもらい直してください'), { needsUi: true }); }
     }
     if (r.status === 204) return null;
     const j = await r.json().catch(() => null);
@@ -268,7 +355,7 @@
     const d = new Date(dt);
     return { date: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` };
   }
-  function fromGoogle(item, cal) {
+  function fromGoogle(item, cal, account) {
     if (!item || item.status === 'cancelled' || !item.start) return null;
     const title = item.summary || '（名前なし）';
     const ev = { title };
@@ -287,7 +374,7 @@
     ev.type = typeof ankiGuessType === 'function' ? ankiGuessType(title, false, !!item.recurringEventId, !!ev.start) : 'event';
     if (ev.end && /試験期間|考査/.test(title)) ev.type = 'exam';
     // 書きこめるカレンダーなら、航海日誌から直せる（繰り返しの予定は、その回だけ）
-    ev.gcal = { calId: cal.id, eventId: item.id, recurring: !!item.recurringEventId, editable: !!cal.canEdit, calName: cal.name };
+    ev.gcal = { calId: cal.id, eventId: item.id, recurring: !!item.recurringEventId, editable: !!cal.canEdit, calName: cal.name, account: account || '' };
     return { id: `gc_${cal.id}_${item.id}`, ev, source: { kind: 'gcal', name: cal.name, color: cal.color } };
   }
 
@@ -297,7 +384,7 @@
       try { await api(`/calendars/${encodeURIComponent(st.calId)}`); return st.calId; } catch (e) { if (e.needsUi) throw e; st.calId = ''; }
     }
     // ほかの端末が作った「航海日誌」カレンダーがあれば、それを使う（2つ作らない）
-    const own = st.calendars.find((c) => c.name === CAL_NAME && c.owner);
+    const own = rtOf(mainEmail()).calendars.find((c) => c.name === CAL_NAME && c.owner);
     let id = own && own.id;
     if (!id) {
       const made = await api('/calendars', { method: 'POST', body: { summary: CAL_NAME, description: '航海日誌（koukai-nisshi-calendar）の予定。航海日誌が自動で書きます', timeZone: tz } });
@@ -307,16 +394,16 @@
     return id;
   }
 
-  async function loadCalendars() {
-    const items = [];
-    let page = '';
-    for (let g = 0; g < 5; g++) {
-      const j = await api(`/users/me/calendarList?maxResults=250${page ? '&pageToken=' + encodeURIComponent(page) : ''}`);
-      (j.items || []).forEach((c) => items.push({ id: c.id, name: c.summaryOverride || c.summary || c.id, color: c.backgroundColor || '#7FB69E', primary: !!c.primary, owner: c.accessRole === 'owner', canEdit: c.accessRole === 'owner' || c.accessRole === 'writer' }));
-      if (!j.nextPageToken) break; page = j.nextPageToken;
+  async function loadCalendars(email) {
+    let t = validToken(email);
+    if (!t) { const tok = await fetchToken(email, false, false); t = tok.value; keepToken(email, t, tok.seconds || 3600); }
+    const who = await identify(t);
+    if (who.email && who.email !== email) {
+      // 古いアプリなどで、ちがうアカウントのトークンが来た：そのアカウントのものとして置き、このアカウントはつなぎ直し
+      dropToken(email); keepToken(who.email, t, 3600);
+      throw Object.assign(new Error('つなぎ直してください'), { needsUi: true });
     }
-    st.calendars = items;
-    if (!st.selected) { st.selected = items.filter((c) => c.primary).map((c) => c.id); ls.set(K.sel, st.selected); }
+    rtOf(email).calendars = who.calendars;
   }
 
   // 1つずつ（4つまで同時に）
@@ -446,42 +533,106 @@
 
   // ③ 選んだカレンダーの予定を読む（書きこめるカレンダーの予定は、航海日誌から直せる）
   async function pull() {
+    // どのアカウントにもつなげなかった（ほかの端末から設定が届いただけ・許可が切れた）→ 前に読んだ分・ほかの端末が読んだ分のまま
+    if (!cfg.accounts.some((a) => !rtOf(a.email).needsAuth && !rtOf(a.email).error)) return;
     const now = new Date();
     const timeMin = new Date(now.getFullYear(), now.getMonth() - 2, 1).toISOString();
     const timeMax = new Date(now.getFullYear() + 1, now.getMonth() + 2, 1).toISOString();
     const next = [];
-    for (const id of st.selected || []) {
-      const cal = st.calendars.find((c) => c.id === id);
+    for (const a of cfg.accounts) {
+     const r0 = rtOf(a.email);
+     if (r0.needsAuth) { feed.filter((x) => x.ev && x.ev.gcal && x.ev.gcal.account === a.email).forEach((x) => next.push(x)); continue; } // つなげなかったアカウントは、前に読んだ分のまま
+     for (const id of a.selected || []) {
+      const cal = r0.calendars.find((c) => c.id === id);
       if (!cal || id === st.calId) continue;
       let page = '';
       for (let g = 0; g < 4; g++) {
         const q = `singleEvents=true&orderBy=startTime&maxResults=2500&timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}${page ? '&pageToken=' + encodeURIComponent(page) : ''}`;
-        const j = await api(`/calendars/${encodeURIComponent(id)}/events?${q}`);
-        (j.items || []).forEach((it) => { const f = fromGoogle(it, cal); if (f) next.push(f); });
+        const j = await api(`/calendars/${encodeURIComponent(id)}/events?${q}`, {}, a.email);
+        (j.items || []).forEach((it) => { const f = fromGoogle(it, cal, a.email); if (f) next.push(f); });
         if (!j.nextPageToken) break; page = j.nextPageToken;
       }
+     }
     }
-    feed = next;
+    feed = next; feedAt = Date.now(); st.feedFrom = 'here';
+    shareFeed();
+  }
+
+  const saveCache = () => ls.set(K.cache, { at: st.lastSync, feed, feedAt, cals: Object.fromEntries(cfg.accounts.map((a) => [a.email, rtOf(a.email).calendars])) });
+
+  // ほかの端末にも、読んだ Google の予定を渡す（gzip して Firestore の gcalFeed に。中身が変わったときだけ）
+  async function shareFeed() {
+    try {
+      if (!window.VoyageSync || !window.VoyageSync.putExtra || typeof CompressionStream === 'undefined') return;
+      const json = JSON.stringify(feed);
+      let h = 0; for (let k = 0; k < json.length; k++) h = (h * 31 + json.charCodeAt(k)) | 0;
+      if (ls.get(K.feedHash, null) === h) return;
+      const gz = new Uint8Array(await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+      if (gz.length > 600000) return; // 大きすぎる（Firestore の1つの文書は1MBまで）
+      if (window.VoyageSync.putExtra('gcalFeed', { at: feedAt, n: feed.length, gz: window.VoyageSync.blob(gz) })) ls.set(K.feedHash, h);
+    } catch (e) {}
+  }
+  async function takeSharedFeed(v) {
+    try {
+      if (!v || !v.gz || !(v.at > feedAt)) return;
+      const u8 = typeof v.gz.toUint8Array === 'function' ? v.gz.toUint8Array() : v.gz;
+      const json = await new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+      const items = JSON.parse(json);
+      if (!Array.isArray(items) || !(v.at > feedAt)) return;
+      feed = items; feedAt = v.at; st.feedFrom = 'shared';
+      saveCache(); emit();
+    } catch (e) {}
   }
 
   let running = null, again = false;
   async function sync(interactive) {
-    if (!st.on) return;
+    if (!cfg.on) return;
     if (running) { again = true; return running; }
     running = (async () => {
       st.busy = true; st.error = ''; emit();
+      shareCfg();
       try {
-        if (interactive) await getToken(true);
-        await loadCalendars();
-        const calId = await ensureCalendar();
-        const sent = sentFor(calId);
-        await pullOwn(calId, sent);
-        await push(calId, sent);
+        // スマホのブラウザで Google から戻ってきたトークン・前の版のトークン：どのアカウントか見分ける
+        if (validToken('?')) {
+          const t = tokens['?']; dropToken('?');
+          try { await adopt({ value: t.value, seconds: Math.round((t.exp - Date.now()) / 1000) + 120 }, pendingAdd); } catch (e) { if (!e.needsUi) throw e; }
+          pendingAdd = false;
+        }
+        // まだアカウントが無い（はじめて・前の版）：トークンをもらって、どのアカウントか見分ける
+        if (!cfg.accounts.length) {
+          const tok = await fetchToken('', interactive, interactive && !isApp());
+          await adopt(tok, true);
+        }
+        // アカウントごとに、カレンダーの一覧を読む（つなげないアカウントは、つなぎ直しの印を付けて、ほかのアカウントは続ける）
+        let asked = false;
+        for (const a of cfg.accounts) {
+          const r0 = rtOf(a.email);
+          try {
+            if (interactive && r0.needsAuth && !asked && !validToken(a.email)) {
+              asked = true; // 許可の画面は、1回に1つのアカウントだけ（ブラウザは1回押すごとに1つしか開けないため）
+              const tok = await fetchToken(a.email, true, false);
+              const got = await adopt(tok, false);
+              if (got !== a.email) { r0.error = `${got} のアカウントが選ばれました。${a.email} を選んでください`; continue; }
+            }
+            await loadCalendars(a.email);
+            r0.needsAuth = false; r0.error = '';
+          } catch (e) {
+            if (e.needsUi) { r0.needsAuth = true; r0.error = ''; } else r0.error = e.message || String(e);
+          }
+        }
+        // メインのアカウント：「航海日誌」カレンダーと、両方向の同期
+        const main = mainEmail();
+        if (main && !rtOf(main).needsAuth && !rtOf(main).error) {
+          const calId = await ensureCalendar();
+          const sent = sentFor(calId);
+          await pullOwn(calId, sent);
+          await push(calId, sent);
+        }
         await pull();
-        st.needsAuth = false; st.lastSync = Date.now();
-        ls.set(K.cache, { at: st.lastSync, calendars: st.calendars, feed });
+        st.lastSync = Date.now();
+        saveCache();
       } catch (e) {
-        if (e.needsUi) { st.needsAuth = true; st.error = ''; } else st.error = e.message || String(e);
+        if (e.needsUi) { if (cfg.accounts[0]) rtOf(cfg.accounts[0].email).needsAuth = true; st.error = ''; } else st.error = e.message || String(e);
       } finally {
         st.busy = false; running = null; emit();
         if (again) { again = false; setTimeout(() => sync(false), 500); }
@@ -492,8 +643,13 @@
 
   // ---------- 航海日誌から、Google のほかのカレンダーの予定を直す・消す ----------
   // f：{ calId, eventId, title, date, end, allDay, startTime, endTime, location, notes }（繰り返しの予定は、その回の eventId なので、その回だけ）
+  async function ensureTokenFor(email) {
+    if (validToken(email)) return;
+    const tok = await fetchToken(email, true, false);
+    keepToken(tok.email || email, tok.value, tok.seconds || 3600);
+  }
   async function saveGoogleEvent(f) {
-    await getToken(true);
+    await ensureTokenFor(f.account || mainEmail());
     const multi = f.end && f.end > f.date;
     const body = { summary: f.title || '（名前なし）', location: f.location || '', description: f.notes || '' };
     if (f.allDay) { body.start = { date: f.date }; body.end = { date: addDaysToKey(multi ? f.end : f.date, 1) }; }
@@ -502,37 +658,75 @@
       if (endDate === f.date && et <= st0) et = plusHour(st0);
       body.start = { dateTime: `${f.date}T${st0}:00`, timeZone: tz }; body.end = { dateTime: `${endDate}T${et}:00`, timeZone: tz };
     }
-    await api(`/calendars/${encodeURIComponent(f.calId)}/events/${encodeURIComponent(f.eventId)}`, { method: 'PATCH', body });
-    await pull(); ls.set(K.cache, { at: st.lastSync, calendars: st.calendars, feed }); emit();
+    await api(`/calendars/${encodeURIComponent(f.calId)}/events/${encodeURIComponent(f.eventId)}`, { method: 'PATCH', body }, f.account || mainEmail());
+    await pull(); saveCache(); emit();
   }
   async function deleteGoogleEvent(f) {
-    await getToken(true);
-    try { await api(`/calendars/${encodeURIComponent(f.calId)}/events/${encodeURIComponent(f.eventId)}`, { method: 'DELETE' }); }
+    await ensureTokenFor(f.account || mainEmail());
+    try { await api(`/calendars/${encodeURIComponent(f.calId)}/events/${encodeURIComponent(f.eventId)}`, { method: 'DELETE' }, f.account || mainEmail()); }
     catch (e) { if (e.status !== 404 && e.status !== 410) throw e; }
     feed = feed.filter((x) => !(x.ev && x.ev.gcal && x.ev.gcal.eventId === f.eventId && x.ev.gcal.calId === f.calId));
-    ls.set(K.cache, { at: st.lastSync, calendars: st.calendars, feed }); emit();
+    feedAt = Date.now(); shareFeed(); saveCache(); emit();
   }
+
+  // ---------- ほかの端末と、設定・読んだ予定を分け合う（sync.js の Firestore。ログインしていて同期がオンのとき）----------
+  function hookShared() {
+    if (!window.VoyageSync || !window.VoyageSync.onExtra) return false;
+    window.VoyageSync.onExtra('gcalCfg', (v) => {
+      if (!v || !(v.at > (cfg.at || 0)) || !Array.isArray(v.accounts)) return;
+      const wasOn = cfg.on;
+      cfg = { on: !!v.on, accounts: v.accounts.filter((a) => a && a.email).map((a) => ({ email: a.email, selected: a.selected || [] })), at: v.at };
+      ls.set(K.cfg, cfg);
+      emit();
+      if (cfg.on) setTimeout(() => sync(false), wasOn ? 1500 : 500);
+    });
+    window.VoyageSync.onExtra('gcalFeed', (v) => {
+      // この端末でつなげていないアカウントの分・ほかの端末があとで読んだ分を出す
+      if (v && v.at > feedAt) takeSharedFeed(v);
+    });
+    return true;
+  }
+  if (!hookShared()) window.addEventListener('load', hookShared);
 
   let pushTimer = null;
   window.KoukaiGcal = {
-    subscribe(fn) { listeners.add(fn); fn({ ...st, feedItems: st.on ? feed : [] }); return () => listeners.delete(fn); },
+    subscribe(fn) { listeners.add(fn); emit(); fn({ ...st, feedItems: st.on ? feed : [] }); return () => listeners.delete(fn); },
     state: () => ({ ...st }),
     // VoyageLog から：今の予定を読む関数と、Google で変わった予定を入れる関数（persist）
-    attach(fn, applyFn) { getEvents = fn; if (applyFn) applyEvents = applyFn; if (st.on) setTimeout(() => sync(false), 1500); },
-    changed() { if (!st.on) return; clearTimeout(pushTimer); pushTimer = setTimeout(() => sync(false), 4000); },
+    attach(fn, applyFn) { getEvents = fn; if (applyFn) applyEvents = applyFn; if (cfg.on) setTimeout(() => sync(false), 1500); },
+    changed() { if (!cfg.on) return; clearTimeout(pushTimer); pushTimer = setTimeout(() => sync(false), 4000); },
     // つなぐ（ボタンから：許可の画面を出す）・切る
-    connect() { st.on = true; ls.set(K.on, true); emit(); return sync(true); },
-    disconnect() { st.on = false; st.needsAuth = false; st.error = ''; ls.set(K.on, false); dropToken(); emit(); },
+    connect() { cfg.on = true; saveCfg(); emit(); return sync(true); },
+    disconnect() { cfg.on = false; saveCfg(); st.error = ''; Object.keys(tokens).forEach(dropToken); emit(); },
     syncNow() { return sync(true); },
-    setSelected(ids) { st.selected = ids; ls.set(K.sel, ids); emit(); return sync(false); },
+    // ほかの Google アカウントを足す（アカウントを選ぶ画面）
+    async addAccount() {
+      cfg.on = true;
+      const tok = await fetchToken('', true, true);
+      const before = cfg.accounts.length;
+      const email = await adopt(tok, true);
+      emit();
+      sync(false);
+      return { email, added: cfg.accounts.length > before };
+    },
+    removeAccount(email) {
+      if (email === mainEmail()) return;
+      cfg.accounts = cfg.accounts.filter((a) => a.email !== email); dropToken(email); delete rt[email];
+      feed = feed.filter((x) => !(x.ev && x.ev.gcal && x.ev.gcal.account === email)); feedAt = Date.now();
+      saveCfg(); saveCache(); shareFeed(); emit();
+    },
+    setSelected(email, ids) {
+      const a = cfg.accounts.find((x) => x.email === email); if (!a) return;
+      a.selected = ids; saveCfg(); emit(); return sync(false);
+    },
     saveGoogleEvent, deleteGoogleEvent,
     _toGoogle: toGoogle, _fromGoogle: fromGoogle, _fromGoogleOwn: fromGoogleOwn, _gid: gid,
   };
 
   // 開いている間は5分ごと（Google で直した分が届くように）。アプリに戻ったときも（前の同期から2分たっていれば）
-  setInterval(() => { if (st.on && document.visibilityState === 'visible') sync(false); }, 5 * 60000);
+  setInterval(() => { if (cfg.on && document.visibilityState === 'visible') sync(false); }, 5 * 60000);
   document.addEventListener('visibilitychange', () => {
-    if (st.on && document.visibilityState === 'visible' && Date.now() - st.lastSync > 2 * 60000) sync(false);
+    if (cfg.on && document.visibilityState === 'visible' && Date.now() - st.lastSync > 2 * 60000) sync(false);
   });
   emit();
 })();

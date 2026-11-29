@@ -258,6 +258,16 @@
       .catch((e) => { lastError = e.code || e.message; emit(); });
   }
 
+  // ---- そのほかの設定など（Googleカレンダーの設定 gcalCfg・読んだ予定 gcalFeed）：文書の1つの項目を、まるごと入れかえる ----
+  const EXTRA_NAMES = ['gcalCfg', 'gcalFeed'];
+  const extras = {}, extraFns = {};
+  function noteExtra(name, v) {
+    const old = extras[name];
+    if (v === undefined || (old && v && old.at === v.at)) return;
+    extras[name] = v;
+    (extraFns[name] || []).forEach((fn) => { try { fn(v); } catch (e) {} });
+  }
+
   function start() {
     if (unsub) { try { unsub(); } catch (e) {} unsub = null; }
     ready = false; remote = {}; remoteDiary = {}; lastError = '';
@@ -271,6 +281,7 @@
       remote = (snap.exists && snap.data().events) || {};
       remoteDiary = (snap.exists && snap.data().diary) || {};
       MAP_NAMES.forEach((n) => { maps[n].remote = (snap.exists && snap.data()[n]) || {}; });
+      EXTRA_NAMES.forEach((n) => noteExtra(n, snap.exists ? snap.data()[n] : undefined));
       const meta = snap.metadata || {};
       pending = !!meta.hasPendingWrites;
       if (!meta.fromCache && !pending) lastSyncAt = Date.now();
@@ -380,6 +391,18 @@
     // タスク・目標（planner.js）：name は 'tasks' か 'goals'
     attachMap(name, getFn, applyFn) { const m = maps[name]; if (!m) return; m.get = getFn; m.apply = applyFn; if (ready) mergeMap(name); },
     pushMap(name, map) { if (maps[name]) pushMap(name, map); },
+    // gcal.js から：Googleカレンダーの設定・読んだ予定を、ほかの端末と分け合う（{ at, ... } の形。at の新しい方）
+    onExtra(name, fn) { (extraFns[name] = extraFns[name] || []).push(fn); if (extras[name] !== undefined) { try { fn(extras[name]); } catch (e) {} } },
+    putExtra(name, value) {
+      if (!EXTRA_NAMES.includes(name) || !ready || !user || !isOn() || !db) return false;
+      extras[name] = value;
+      db.collection('susuru_anki_cal').doc(user.uid).set({ [name]: value, updatedAt: Date.now() }, { mergeFields: [name, 'updatedAt'] })
+        .catch((e) => { lastError = e.code || e.message; emit(); });
+      return true;
+    },
+    blob(u8) { return firebase.firestore.Blob.fromUint8Array(u8); },
+    getExtra(name) { return extras[name]; },
+    extrasReady() { return !!(ready && user && isOn() && db); },
     pushDiary,
     // すするanki のその日の記録（{ answered, correct }）を読む。届いたら subscribe の state.ankiLogs に入る
     askAnkiDay,
