@@ -1,10 +1,11 @@
 // Service Worker: オフラインキャッシュ & PWAインストール要件を満たすため
 // バージョンを上げるとキャッシュが入れ替わります。ファイルを更新したら CACHE_NAME を変更してください。
-const CACHE_NAME = 'voyagelog-cache-v18';
+const CACHE_NAME = 'voyagelog-cache-v19';
 
 const APP_SHELL = [
   './',
   './index.html',
+  './version.js',
   './manifest.json',
   './constants.js',
   './date-utils.js',
@@ -67,11 +68,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // 「🔄 更新を確認」の読みこみ（?check=…）は、キャッシュを通さない
+  if (url.origin === self.location.origin && url.searchParams.has('check')) return;
+
   if (url.origin === self.location.origin) {
     // 自前ファイル: キャッシュ優先、裏で更新
     event.respondWith(
       caches.match(req).then((cached) => {
-        const fetchPromise = fetch(req)
+        // サーバーに「変わった？」と聞いてから使う（ブラウザの HTTP キャッシュの古い分を避ける。変わっていなければ 304 ですぐ終わる）
+        const fetchPromise = (req.method === 'GET' ? fetch(url.href, { cache: 'no-cache', credentials: 'same-origin' }) : fetch(req))
           .then((res) => {
             const resClone = res.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(req, resClone));
