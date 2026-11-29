@@ -23,7 +23,7 @@
   const ON_KEY = 'koukai-nisshi-sync';
   const DEL_KEY = 'koukai-nisshi-deleted';
   const OWNER_KEY = 'koukai-nisshi-owner';
-  // budget・income：予定にかかりそうなお金・入るお金（貸し借り帳と連携。すするanki は使わない）
+  // budget・income：予定にかかりそうなお金・入るお金（すする帳簿と連携。すするanki は使わない）
   const SHARED = ['title', 'date', 'allDay', 'startTime', 'endTime', 'location', 'notes', 'recurrence', 'excludedDates', 'type', 'end', 'star', 'gcalId', 'budget', 'income'];
 
   let auth = null, db = null, user = null, unsub = null, remote = {}, remoteDiary = {}, ready = false, lastError = '';
@@ -289,7 +289,7 @@
         try { localStorage.setItem(OWNER_KEY, uid); } catch (e) {}
       }
       merge(); mergeDiary(); MAP_NAMES.forEach(mergeMap); emit();
-      // 貸し借り帳の連携コード：この端末で入れたばかり（まだアカウントに書いていない）なら書く。そうでなければアカウントのものを使う
+      // すする帳簿の連携コード：この端末で入れたばかり（まだアカウントに書いていない）なら書く。そうでなければアカウントのものを使う
       if (!meta.fromCache && window.KashikariLink) {
         const kc = snap.exists ? snap.data().kashikari : undefined;
         let dirty = false; try { dirty = localStorage.getItem(KASHIKARI_DIRTY) === '1'; } catch (e) {}
@@ -347,7 +347,7 @@
     } catch (e) { lastError = e.message; }
   }
 
-  // 貸し借り帳の連携コードをアカウントに覚える（ログインしていなければ、次にログインしたときに書く）
+  // すする帳簿の連携コードをアカウントに覚える（ログインしていなければ、次にログインしたときに書く）
   const KASHIKARI_DIRTY = 'koukai-nisshi-kashikari-dirty';
   function setKashikari(code) {
     if (!user || !db || !isOn()) { try { localStorage.setItem(KASHIKARI_DIRTY, '1'); } catch (e) {} return; }

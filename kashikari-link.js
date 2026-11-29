@@ -1,11 +1,11 @@
-// --- 貸し借り帳（susuru-obenri-tools/kashikari）と連携 ---
-// 貸し借り帳の Firebase は別のプロジェクト（susuruchoubo）。ログインはせず、貸し借り帳でつくった「連携コード」（文書の ID）で読み書きする
-//   kashikari_links/{連携コード} = { feed: 貸し借り帳から（定期の収入・支払い、後払い、返す期限、🎟 予定）, warn: 足りなくなりそうなら,
+// --- すする帳簿（susuru-obenri-tools/kashikari）と連携 ---
+// すする帳簿の Firebase は別のプロジェクト（susuruchoubo）。ログインはせず、すする帳簿でつくった「連携コード」（文書の ID）で読み書きする
+//   kashikari_links/{連携コード} = { feed: すする帳簿から（定期の収入・支払い、後払い、返す期限、🎟 予定）, warn: 足りなくなりそうなら,
 //                                   koukai: 航海日誌から（予算・入るお金のついた予定）, koukaiAt }
-//   航海日誌が書けるのは koukai と koukaiAt だけ（貸し借り帳の Firestore のルールで決めている）
+//   航海日誌が書けるのは koukai と koukaiAt だけ（すする帳簿の Firestore のルールで決めている）
 // ・feed は、すするanki の見るだけの予定と同じ形（{ id, ev, source }）にして、カレンダー・ウィジェットに出す（見るだけ）
 // ・連携コードは、この端末（localStorage）と、ログインしていればアカウント（sync.js：susuru_anki_cal/{uid} の kashikari）に覚える
-//   → 航海日誌のほかの端末にも届く。?kashikari=コード で開いても連携する（貸し借り帳の「航海日誌で開くリンク」）
+//   → 航海日誌のほかの端末にも届く。?kashikari=コード で開いても連携する（すする帳簿の「航海日誌で開くリンク」）
 // 依存（呼ばれるときに）: recurrence.js の expandEventOccurrences, date-utils.js の todayKey・addDaysToKey
 (function () {
   const CONFIG = {
@@ -29,7 +29,7 @@
     st.feedItems = st.feed.filter((x) => x && /^\d{4}-\d{2}-\d{2}$/.test(x.date || '')).map((x) => ({
       id: 'k_' + x.id,
       ev: { title: x.title || '（名前なし）', date: x.date, end: x.end || '', note: x.note || '', type: 'event' },
-      source: { kind: 'kashikari', name: '貸し借り帳' },
+      source: { kind: 'kashikari', name: 'すする帳簿' },
     }));
     const s = { ...st };
     listeners.forEach((fn) => { try { fn(s); } catch (e) {} });
@@ -50,7 +50,7 @@
     const code = st.code;
     unsub = d.collection('kashikari_links').doc(code).onSnapshot((snap) => {
       if (code !== st.code) return;
-      if (!snap.exists) { st.error = 'その連携コードは見つかりません（貸し借り帳で連携をやめたかも）'; st.feed = []; st.warn = null; st.ready = true; emit(); return; }
+      if (!snap.exists) { st.error = 'その連携コードは見つかりません（すする帳簿で連携をやめたかも）'; st.feed = []; st.warn = null; st.ready = true; emit(); return; }
       const x = snap.data();
       st.feed = Array.isArray(x.feed) ? x.feed : [];
       st.warn = x.warn || null; st.feedAt = x.feedAt || 0; st.koukaiAt = x.koukaiAt || 0; st.ready = true; st.error = '';
@@ -75,7 +75,7 @@
     return true;
   }
 
-  // 航海日誌の予定のうち、予算（かかりそうなお金）・入るお金のついたもの（今日〜180日先。繰り返しは回ごと）を、貸し借り帳に送る
+  // 航海日誌の予定のうち、予算（かかりそうなお金）・入るお金のついたもの（今日〜180日先。繰り返しは回ごと）を、すする帳簿に送る
   let lastEvents = null;
   function pushKoukai(events) {
     lastEvents = events;
