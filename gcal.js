@@ -19,7 +19,7 @@
 (function () {
   const CLIENT_ID = '926791749187-pq139a7m09tnp8pupfineqp8ibruhu9v.apps.googleusercontent.com';
   // iOS のアプリ（すするアプリ）用：Google Cloud →「認証情報」→ OAuth クライアント ID（種類「iOS」・バンドル ID io.github.susuruchachi.susuruanki）
-  const IOS_CLIENT_ID = '';
+  const IOS_CLIENT_ID = '926791749187-jpai8j4utuhkpafbe9ngol4he377fa8l.apps.googleusercontent.com';
   window.__koukaiGcalIosClient = IOS_CLIENT_ID;
   const SCOPES = [
     'https://www.googleapis.com/auth/calendar.app.created',
