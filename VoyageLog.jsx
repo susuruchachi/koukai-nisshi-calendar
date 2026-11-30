@@ -55,6 +55,13 @@ function VoyageLog() {
   const [gc, setGc] = useState(window.KoukaiGcal ? window.KoukaiGcal.state() : null);
   useEffect(() => (window.KoukaiGcal ? window.KoukaiGcal.subscribe(setGc) : undefined), []);
   const [syncOpen, setSyncOpen] = useState(false);
+  // 🔔 予定のアラーム（event-alarms.js）：設定の画面・1つの予定だけの画面
+  const [alarmsOpen, setAlarmsOpen] = useState(false);
+  const [alarmEv, setAlarmEv] = useState(null);
+  const [evAlarmTick, setEvAlarmTick] = useState(0);
+  useEffect(() => EvAlarms.subscribe(() => setEvAlarmTick((n) => n + 1)), []);
+  // 1時間ごとに入れ直す（14日先までの分を、先へずらす）
+  useEffect(() => { const t = setInterval(() => setEvAlarmTick((n) => n + 1), 60 * 60000); return () => clearInterval(t); }, []);
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPw, setLoginPw] = useState('');
   // できた事日記（diary.js）
@@ -167,7 +174,7 @@ function VoyageLog() {
   }, []);
   useEffect(() => {
     window.__koukaiOpen = (view, key) => {
-      setModalOpen(false); setReviewOpen(false); setSyncOpen(false); setTaskEdit(null); setGoalEdit(null);
+      setModalOpen(false); setReviewOpen(false); setSyncOpen(false); setTaskEdit(null); setGoalEdit(null); setAlarmsOpen(false); setAlarmEv(null);
       if (view === 'tasks' || view === 'plan') { setTab(view); return; }
       setTab('cal');
       if (view === 'diary') openDiary(key || undefined);
@@ -196,7 +203,7 @@ function VoyageLog() {
     return () => window.removeEventListener('koukai-apk', on);
   }, []);
   // 予定を書いている途中・ログインの途中は、アプリを閉じても入れ替えない
-  useEffect(() => { koukaiApkSetIdle(!modalOpen && !syncOpen && !taskEdit && !goalEdit); }, [modalOpen, syncOpen, taskEdit, goalEdit]);
+  useEffect(() => { koukaiApkSetIdle(!modalOpen && !syncOpen && !taskEdit && !goalEdit && !alarmsOpen && !alarmEv); }, [modalOpen, syncOpen, taskEdit, goalEdit, alarmsOpen, alarmEv]);
 
   // Android アプリの戻るボタン：開いている画面を閉じる（閉じたら true）
   const openLayers = useRef({});
@@ -344,7 +351,11 @@ function VoyageLog() {
   const overdueCount = tasks.filter((t) => taskGroup(t, todayStr) === 'overdue').length;
 
   // 🔔 アラーム：Android アプリはアプリに渡して、閉じていても鳴らす。ブラウザは開いている間だけ（app-bridge.js）
-  useEffect(() => { if (loaded) koukaiSetAlarms(alarmList(tasks, goals)); }, [tasks, goals, loaded]);
+  //   予定のアラーム（自分の予定・すするanki・Googleカレンダーなど）も一緒に渡す
+  useEffect(() => {
+    if (!loaded) return;
+    koukaiSetAlarms(alarmList(tasks, goals).concat(evAlarmList(events, feeds)).sort((a, b) => a.at - b.at));
+  }, [tasks, goals, loaded, events, feeds, evAlarmTick]);
   // 通知の「完了にする」で完了にしたタスク（アプリが覚えておいたもの）を受け取る
   useEffect(() => {
     const take = () => koukaiTakeDoneTasks().forEach((id) => {
@@ -692,6 +703,15 @@ function VoyageLog() {
                 {!sync || !sync.user ? '☁️ ログイン' : !sync.on ? '☁️ 同期オフ' : sync.error ? '⚠️ 同期' : !sync.online ? '📴 オフライン' : sync.pending ? '☁️ 送信中…' : sync.ready ? '☁️ 同期中' : '☁️ 同期'}
               </button>
               <button
+                onClick={() => setAlarmsOpen(true)}
+                className="text-xs px-2 py-1.5 rounded-md"
+                style={{ border: '1px solid var(--chart-line)', background: 'transparent' }}
+                aria-label="予定のアラーム"
+                title="予定のアラーム"
+              >
+                🔔
+              </button>
+              <button
                 onClick={goToday}
                 className="font-mono text-xs px-2.5 py-1.5 rounded-md"
                 style={{ color: 'var(--brass-bright)', border: '1px solid var(--chart-line)', background: 'transparent' }}
@@ -892,6 +912,7 @@ function VoyageLog() {
                       </p>
                       <p className="font-mono text-xs mt-0.5" style={{ color: 'var(--signal)' }}>
                         {ev.allDay ? '終日' : `${ev.startTime}–${ev.endTime}`}
+                        {(() => { const a = EvAlarms.minutesFor(ev); return a.m === null ? null : <span className="ml-2" style={{ color: 'var(--brass-bright)' }} aria-label="アラーム">🔔 {evAlarmLabel(a.m)}</span>; })()}
                       </p>
                       {ev.spanEnd && ev.instanceDate && ev.spanEnd > ev.instanceDate && (
                         <p className="font-mono text-[11px] mt-0.5" style={{ color: 'var(--brass-bright)' }}>
@@ -927,6 +948,9 @@ function VoyageLog() {
                       )}
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
+                      <button onClick={() => setAlarmEv(ev)} aria-label="この予定のアラーム" title="アラーム" className="p-1 rounded-md text-xs" style={{ background: 'transparent', opacity: EvAlarms.minutesFor(ev).m === null ? 0.45 : 1 }}>
+                        🔔
+                      </button>
                       {ev.readOnly && (
                         <button onClick={() => copyToMine(ev)} aria-label="自分の予定にコピー" title="自分の予定にコピー" className="p-1.5 rounded-md" style={{ color: 'var(--parchment-dim)', background: 'transparent' }}>
                           <Plus size={14} />
@@ -1649,6 +1673,9 @@ function VoyageLog() {
           </div>
         );
       })()}
+
+      {alarmsOpen && <EvAlarmSettings events={events} feeds={feeds} onClose={() => setAlarmsOpen(false)} />}
+      {alarmEv && <EvAlarmEventSheet ev={alarmEv} onClose={() => setAlarmEv(null)} onOpenSettings={() => { setAlarmEv(null); setAlarmsOpen(true); }} />}
 
       {syncOpen && (
         <div className="fixed inset-0 flex items-end sm:items-center justify-center z-50" style={{ background: 'rgba(8,12,16,0.6)' }} onClick={() => setSyncOpen(false)}>

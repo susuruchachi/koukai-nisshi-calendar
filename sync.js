@@ -183,7 +183,7 @@
   function feedsOn() { try { return localStorage.getItem(FEEDS_ON_KEY) !== '0'; } catch (e) { return true; } }
   function rebuildFeeds(save) {
     const list = [];
-    Object.entries(feedSubs).forEach(([sid, x]) => (x.list || []).forEach((it) => list.push({ id: `s${sid}_${it.id}`, ev: it.ev, source: { kind: 'sub', name: x.name || 'カレンダー' } })));
+    Object.entries(feedSubs).forEach(([sid, x]) => (x.list || []).forEach((it) => list.push({ id: `s${sid}_${it.id}`, ev: it.ev, source: { kind: 'sub', name: x.name || 'カレンダー', key: 'sub:' + sid } })));
     if (typeof ankiGroupFeedList === 'function') ankiGroupFeedList(feedGroups).forEach((it) => list.push(it));
     feedList = list;
     if (save && user) { try { localStorage.setItem(FEEDS_CACHE, JSON.stringify({ uid: user.uid, subs: feedSubs, groups: feedGroups })); } catch (e) {} }
@@ -259,7 +259,7 @@
   }
 
   // ---- そのほかの設定など（Googleカレンダーの設定 gcalCfg・読んだ予定 gcalFeed）：文書の1つの項目を、まるごと入れかえる ----
-  const EXTRA_NAMES = ['gcalCfg', 'gcalFeed'];
+  const EXTRA_NAMES = ['gcalCfg', 'gcalFeed', 'evAlarms']; // evAlarms：予定のアラーム（event-alarms.js）
   const extras = {}, extraFns = {};
   function noteExtra(name, v) {
     const old = extras[name];

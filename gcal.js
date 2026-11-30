@@ -401,8 +401,8 @@
     ev.type = typeof ankiGuessType === 'function' ? ankiGuessType(title, false, !!item.recurringEventId, !!ev.start) : 'event';
     if (ev.end && /試験期間|考査/.test(title)) ev.type = 'exam';
     // 書きこめるカレンダーなら、航海日誌から直せる（繰り返しの予定は、その回だけ）
-    ev.gcal = { calId: cal.id, eventId: item.id, recurring: !!item.recurringEventId, editable: !!cal.canEdit, calName: cal.name, account: account || '' };
-    return { id: `gc_${cal.id}_${item.id}`, ev, source: { kind: 'gcal', name: cal.name, color: cal.color } };
+    ev.gcal = { calId: cal.id, eventId: item.id, recurring: !!item.recurringEventId, series: item.recurringEventId || '', editable: !!cal.canEdit, calName: cal.name, account: account || '' };
+    return { id: `gc_${cal.id}_${item.id}`, ev, source: { kind: 'gcal', name: cal.name, color: cal.color, key: 'gcal:' + cal.id } };
   }
 
   // ---------- 同期 ----------

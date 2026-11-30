@@ -38,6 +38,15 @@ final class AlarmScheduler {
         return PendingIntent.getActivity(ctx, req, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
+    // 予定のアラーム：その日を開く
+    static PendingIntent openDayPi(Context ctx, int req, String day) {
+        String q = day != null && day.matches("\\d{4}-\\d{2}-\\d{2}") ? "&view=day&date=" + day : "&view=today";
+        Intent i = new Intent(ctx, MainActivity.class).setAction(Intent.ACTION_VIEW)
+            .setData(Uri.parse(ctx.getString(R.string.launchUrl) + q))
+            .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return PendingIntent.getActivity(ctx, req, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
     static void scheduleOne(Context ctx, String id, long at, String title, String body) {
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
