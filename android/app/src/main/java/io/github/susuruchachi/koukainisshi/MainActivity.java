@@ -340,8 +340,15 @@ public class MainActivity extends Activity {
                             catch (Exception e) { gcalResult(null, "許可の画面を開けませんでした", true); }
                         } else gcalResult(r.getAccessToken(), null, false);
                     })
-                    .addOnFailureListener(e -> gcalResult(null, "Google に断られました（" + e.getMessage() + "）", true));
-            } catch (Exception e) { gcalResult(null, e.getMessage(), true); }
+                    // 電波が無い・Google Play 開発者サービスが忙しいなど：「つなぎ直す」は出さない（ページがあとでまた試す）。
+                    // 本当にログイン・許可が要るときだけ needsUi
+                    .addOnFailureListener(e -> {
+                        int code = e instanceof com.google.android.gms.common.api.ApiException ? ((com.google.android.gms.common.api.ApiException) e).getStatusCode() : -1;
+                        boolean ui = code == com.google.android.gms.common.api.CommonStatusCodes.SIGN_IN_REQUIRED
+                            || code == com.google.android.gms.common.api.CommonStatusCodes.RESOLUTION_REQUIRED;
+                        gcalResult(null, "Google に断られました（" + e.getMessage() + "）", ui);
+                    });
+            } catch (Exception e) { gcalResult(null, e.getMessage(), false); }
         }
 
         // ---- 🔔 タスクのアラーム（app-bridge.js の koukaiSetAlarms から） ----
