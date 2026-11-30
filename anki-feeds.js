@@ -184,7 +184,7 @@ function ankiGroupFeedList(groups) {
   const out = [];
   (groups || []).forEach((g) => {
     Object.entries(g.events || {}).forEach(([id, e]) => {
-      if (e && !e.deleted && e.date) out.push({ id: `g_${g.id}_${id}`, ev: e, source: { kind: 'group', name: g.name || 'グループ' } });
+      if (e && !e.deleted && e.date) out.push({ id: `g_${g.id}_${id}`, ev: e, source: { kind: 'group', name: g.name || 'グループ', key: 'group:' + g.id } });
     });
   });
   return out;
