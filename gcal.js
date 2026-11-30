@@ -6,15 +6,21 @@
 // ・許可（スコープ）：calendar.app.created（このアプリが作ったカレンダー）・calendar.calendarlist.readonly（カレンダーの一覧）・
 //   calendar.events（予定を読む・直す。前は calendar.events.readonly だったので、許可をもらい直す）
 // ・アクセストークン（1時間）：Android アプリはアプリが Google に頼む（KoukaiApp.gcalAuthorize。一度許可すれば、あとは画面なしで何度でも）。
-//   ブラウザは Google Identity Services（はじめは許可の画面。1時間たったら「つなぎ直す」を押す）。トークンはこの端末の中だけ（sessionStorage）
+//   ブラウザは Google Identity Services（はじめは許可の画面。1時間たったら「つなぎ直す」を押す）。
+//   トークンはこの端末の中だけ（localStorage。期限まで。開き直しても、期限の間はつなぎ直さなくてよい）
 //   スマホのブラウザは、ポップアップ（別のタブ）から結果が戻らず白い画面で止まることがあるので、ページごと Google に移って戻ってくる（redirect）。
 //   戻り先（このページの URL）は、Google Cloud の Web client の「承認済みのリダイレクト URI」に入れておく
 // ・iOS のアプリ（すするアプリ）：KoukaiApp.gcalAuthorize はアプリが iOS のログインの画面で Google に頼む（すするanki の ios/）。
 //   Google からは、ブラウザと同じ戻り先（このページ）の #access_token=…&state=ios-… に戻ってきて、index.html のいちばん上の部分がアプリに渡す
+//   IOS_CLIENT_ID（Google Cloud の「iOS」の OAuth クライアント）を入れると、アプリ（0.04.75 から）はリフレッシュトークンを覚えて、
+//   1時間たっても画面を出さずに取り直す（開くたびにログインしなくてよい）
 // ・同期するのは、アプリ・ページを開いている間（開いたとき・予定を変えたとき・5分ごと・アプリに戻ったとき・「今すぐ同期」）
 // 依存（呼ばれるときに）: ics-export.js の buildRRule、date-utils.js の addDaysToKey・dateKey・pad、anki-feeds.js の ankiGuessType
 (function () {
   const CLIENT_ID = '926791749187-pq139a7m09tnp8pupfineqp8ibruhu9v.apps.googleusercontent.com';
+  // iOS のアプリ（すするアプリ）用：Google Cloud →「認証情報」→ OAuth クライアント ID（種類「iOS」・バンドル ID io.github.susuruchachi.susuruanki）
+  const IOS_CLIENT_ID = '';
+  window.__koukaiGcalIosClient = IOS_CLIENT_ID;
   const SCOPES = [
     'https://www.googleapis.com/auth/calendar.app.created',
     'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
@@ -76,12 +82,15 @@
   }
   const isApp = () => !!(window.KoukaiApp && window.KoukaiApp.gcalAuthorize);
 
-  // ---------- トークン（アカウントごと。この端末の中だけ：sessionStorage）----------
+  // ---------- トークン（アカウントごと。この端末の中だけ：localStorage。期限（1時間）まで）----------
   // まだどのアカウントか分からないトークン（はじめて・アカウントを足すとき）は '?' に置き、カレンダーの一覧のメイン（＝メールアドレス）で見分ける
+  // 前は sessionStorage（アプリ・タブを閉じると消える）だったので、開くたびに取り直していた
   let tokens = {};
-  try { tokens = JSON.parse(sessionStorage.getItem(K.tokens) || '{}') || {}; } catch (e) {}
+  try { tokens = JSON.parse(localStorage.getItem(K.tokens) || '{}') || {}; } catch (e) {}
+  try { const old = JSON.parse(sessionStorage.getItem(K.tokens) || '{}') || {}; Object.keys(old).forEach((k) => { if (!tokens[k] || tokens[k].exp < old[k].exp) tokens[k] = old[k]; }); sessionStorage.removeItem(K.tokens); } catch (e) {}
   try { const t = JSON.parse(sessionStorage.getItem(K.token) || 'null'); if (t && t.value && !tokens['?'] && !Object.keys(tokens).length) tokens['?'] = t; } catch (e) {}
-  const saveTokens = () => { try { sessionStorage.setItem(K.tokens, JSON.stringify(tokens)); } catch (e) {} };
+  Object.keys(tokens).forEach((k) => { if (!tokens[k] || !(tokens[k].exp > Date.now())) delete tokens[k]; });
+  const saveTokens = () => { try { localStorage.setItem(K.tokens, JSON.stringify(tokens)); } catch (e) {} };
   function keepToken(email, value, seconds) {
     tokens[email || '?'] = { value, exp: Date.now() + Math.max(60, (seconds || 3600) - 120) * 1000 };
     saveTokens();
@@ -96,7 +105,18 @@
     if (!w) return;
     if (value) w.resolve({ value, email: email || '' }); else w.reject(Object.assign(new Error(err || 'Google に断られました'), { needsUi: !!needsUi }));
   };
+  // アプリに頼むのは1つずつ（答えの受け口が1つなので）。同じアカウントの画面なしの頼みが重なったら、1つにまとめる
+  let nativeChain = Promise.resolve();
+  const nativeSame = {};
   function nativeToken(interactive, email, add) {
+    const key = !interactive && !add ? 'q:' + (email || '') : '';
+    if (key && nativeSame[key]) return nativeSame[key];
+    const p = nativeChain.then(() => nativeAsk(interactive, email, add));
+    nativeChain = p.catch(() => {});
+    if (key) { nativeSame[key] = p; const off = () => { delete nativeSame[key]; }; p.then(off, off); }
+    return p;
+  }
+  function nativeAsk(interactive, email, add) {
     return new Promise((resolve, reject) => {
       nativeWait = { resolve, reject };
       try {
@@ -104,7 +124,9 @@
         if (add && window.KoukaiApp.gcalAddAccount) window.KoukaiApp.gcalAddAccount(SCOPES.join(' '));
         else window.KoukaiApp.gcalAuthorize(SCOPES.join(' '), !!interactive, email || '');
       } catch (e) { nativeWait = null; reject(e); }
-      setTimeout(() => { if (nativeWait) { nativeWait = null; reject(new Error('時間切れ')); } }, 120000);
+      // 許可の画面を出すとき（押したとき）は長めに待つ。画面なしは早めにあきらめる（あとでまた試す）
+      const w = nativeWait;
+      setTimeout(() => { if (nativeWait === w) { nativeWait = null; reject(new Error('Google から返事がありませんでした')); } }, interactive || add ? 300000 : 30000);
     });
   }
 
@@ -219,7 +241,7 @@
 
   // ---------- Google Calendar API ----------
   // who：どのアカウントで（はじめはメイン）。トークンが無ければ、画面を出さずに取れるときだけ取る（アプリ）
-  async function api(path, opts = {}, who) {
+  async function api(path, opts = {}, who, retried) {
     const email = who || mainEmail();
     let t = validToken(email);
     if (!t) {
@@ -231,7 +253,12 @@
       headers: { Authorization: 'Bearer ' + t, ...(opts.body ? { 'Content-Type': 'application/json' } : {}) },
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     });
-    if (r.status === 401) { dropToken(email); throw Object.assign(new Error('Google のログインが切れました'), { needsUi: true }); }
+    if (r.status === 401) {
+      dropToken(email);
+      // 覚えていたトークンが（期限より早く）使えなくなった：アプリなら、画面を出さずにもう一度だけ取り直す
+      if (!retried && isApp()) return api(path, opts, who, true);
+      throw Object.assign(new Error('Google のログインが切れました'), { needsUi: true });
+    }
     if (r.status === 403) {
       const j0 = await r.clone().json().catch(() => null);
       const reason = j0 && j0.error && ((j0.error.errors || [])[0] || {}).reason;
@@ -396,8 +423,16 @@
 
   async function loadCalendars(email) {
     let t = validToken(email);
+    const cached = !!t;
     if (!t) { const tok = await fetchToken(email, false, false); t = tok.value; keepToken(email, t, tok.seconds || 3600); }
-    const who = await identify(t);
+    let who;
+    try { who = await identify(t); } catch (e) {
+      // 覚えていたトークンが使えなくなった：アプリなら、画面を出さずにもう一度だけ取り直す
+      if (!e.needsUi || !cached || !isApp()) throw e;
+      dropToken(email);
+      const tok = await fetchToken(email, false, false); t = tok.value; keepToken(email, t, tok.seconds || 3600);
+      who = await identify(t);
+    }
     if (who.email && who.email !== email) {
       // 古いアプリなどで、ちがうアカウントのトークンが来た：そのアカウントのものとして置き、このアカウントはつなぎ直し
       dropToken(email); keepToken(who.email, t, 3600);
