@@ -13,6 +13,7 @@ const emptyForm = (dateStr) => ({
   date: dateStr,
   end: '', // 何日か続く予定の最後の日（1日だけなら空）
   star: false, // ★ 重要な予定（「★ 大事な予定」の一覧・ウィジェットに、あと何日を出す）
+  bigExam: false, // 🎓 重要な試験（入試・共通テストなど。「★ 大事な予定」のいちばん上に出す。すするanki とも同期）
   allDay: false,
   startTime: '09:00',
   endTime: '10:00',
@@ -149,7 +150,10 @@ function VoyageLog() {
   // 予算・入るお金のついた予定を、すする帳簿に送る
   useEffect(() => { if (loaded && window.KashikariLink) window.KashikariLink.pushKoukai(events); }, [events, loaded, kl && kl.code, kl && kl.ready]);
   useEffect(() => { if (window.__kashikariLinked) { window.__kashikariLinked = false; showToast('💰 すする帳簿と連携しました'); } }, []);
-  useEffect(() => { if (loaded) koukaiSendWidget(events, diary, feeds); }, [events, diary, feeds, loaded]);
+  // 🎓 見るだけの予定の「重要な試験」の印（stars.js の BigExams）が変わったら、★ 大事な予定・ウィジェットを作り直す
+  const [bigExamTick, setBigExamTick] = useState(0);
+  useEffect(() => BigExams.subscribe(() => setBigExamTick((n) => n + 1)), []);
+  useEffect(() => { if (loaded) koukaiSendWidget(events, diary, feeds); }, [events, diary, feeds, loaded, bigExamTick]);
 
   // 日記の欄へ移る（ウィジェットの「できた事を書く」・?view=diary から）
   const openDiary = useCallback((key) => {
@@ -343,7 +347,7 @@ function VoyageLog() {
   const selectedEvents = eventsByDate[selectedKey] || [];
   const todayStr = todayKey();
   // ★ 大事な予定（いちばん近い回。stars.js）
-  const starList = useMemo(() => starUpcoming(events, feeds, todayStr), [events, feeds, todayStr]);
+  const starList = useMemo(() => starUpcoming(events, feeds, todayStr), [events, feeds, todayStr, bigExamTick]);
   // その日が期限のタスク・カレンダーの印
   const tasksByDue = useMemo(() => { const m = {}; tasks.forEach((t) => { if (t.due) (m[t.due] = m[t.due] || []).push(t); }); return m; }, [tasks]);
   const selTasks = sortTasks(tasksByDue[selectedKey] || []);
@@ -439,6 +443,7 @@ function VoyageLog() {
       date: master.date,
       end: master.end && master.end > master.date ? master.end : '',
       star: !!master.star,
+      bigExam: !!master.bigExam,
       allDay: master.allDay,
       startTime: master.startTime,
       endTime: master.endTime,
@@ -531,6 +536,7 @@ function VoyageLog() {
       recurrence: recurrenceToSave,
       excludedDates: recurrenceToSave || endDay ? (form.excludedDates || []) : [],
       star: !!form.star,
+      bigExam: !!form.bigExam,
       budget: moneyOf(form.budget),
       income: moneyOf(form.income),
     };
@@ -818,7 +824,9 @@ function VoyageLog() {
                 >
                   {cell.day}
                 </span>
-                {dayEvents.some((e) => e.star) && (
+                {dayEvents.some((e) => isBigExam(e)) ? (
+                  <span className="absolute top-0 left-0.5 text-[9px] leading-none" aria-label="重要な試験あり">🎓</span>
+                ) : dayEvents.some((e) => e.star) && (
                   <span className="absolute top-0.5 left-1 text-[9px] leading-none" style={{ color: 'var(--brass-bright)' }} aria-label="重要な予定あり">★</span>
                 )}
                 {diaryDoneCount(diary[cell.key]) > 0 && (
@@ -865,15 +873,31 @@ function VoyageLog() {
             <h2 className="font-display text-sm mb-2 flex items-center gap-1.5">
               <span style={{ color: 'var(--brass-bright)' }}>★</span> 大事な予定
             </h2>
+            {(() => {
+              // 🎓 いちばん近い重要な試験は、大きく「あと何日」
+              const top = starList.find((x) => x.x);
+              if (!top) return null;
+              const left = starLeftText(top, todayStr);
+              return (
+                <button onClick={() => openDay(top.d <= todayStr && top.e2 >= todayStr ? todayStr : top.d)} className="w-full mb-2 rounded-xl px-3 py-2.5 flex items-center gap-3 text-left" style={{ background: 'rgba(201,161,92,0.16)', border: '1px solid var(--brass)', color: 'var(--parchment)' }} aria-label="いちばん近い重要な試験">
+                  <span className="text-2xl leading-none">🎓</span>
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm font-semibold truncate">{top.n}</span>
+                    <span className="block font-mono text-[11px]" style={{ color: 'var(--parchment-dim)' }}>{formatMD(top.d)}{top.e2 ? `〜${formatMD(top.e2)}` : ''}{top.s ? ` ${top.s}` : ''}</span>
+                  </span>
+                  <span className="font-display text-xl shrink-0" style={{ color: 'var(--brass-bright)' }}>{left}</span>
+                </button>
+              );
+            })()}
             <ul className="space-y-1">
-              {starList.slice(0, 6).map((x) => {
+              {starList.filter((x) => x !== starList.find((y) => y.x)).slice(0, 6).map((x) => {
                 const left = starLeftText(x, todayStr);
                 const soon = /今日|明日|期間中/.test(left) || (/^あと(\d+)日$/.test(left) && Number(left.match(/\d+/)[0]) <= 7);
                 return (
                   <li key={x.id + x.d}>
                     <button onClick={() => openDay(x.d <= todayStr && x.e2 >= todayStr ? todayStr : x.d)} className="w-full flex items-center gap-2 text-left text-sm py-1" style={{ background: 'transparent', color: 'var(--parchment)' }}>
                       <span className="font-mono text-[11px] w-16 shrink-0" style={{ color: 'var(--parchment-dim)' }}>{formatMD(x.d)}</span>
-                      <span className="flex-1 min-w-0 truncate">{x.i ? `${x.i} ` : ''}{x.n}{x.e2 ? <span className="text-[11px]" style={{ color: 'var(--parchment-dim)' }}>（〜{formatMD(x.e2)}）</span> : null}</span>
+                      <span className="flex-1 min-w-0 truncate" style={x.x ? { fontWeight: 600 } : undefined}>{x.i ? `${x.i} ` : ''}{x.n}{x.e2 ? <span className="text-[11px]" style={{ color: 'var(--parchment-dim)' }}>（〜{formatMD(x.e2)}）</span> : null}</span>
                       <span className="font-mono text-xs shrink-0 px-1.5 py-0.5 rounded" style={{ color: soon ? 'var(--ink-deep)' : 'var(--brass-bright)', background: soon ? 'var(--brass)' : 'transparent' }}>{left}</span>
                     </button>
                   </li>
@@ -906,6 +930,7 @@ function VoyageLog() {
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p className="text-sm font-medium truncate flex items-center gap-1.5">
+                        {isBigExam(ev) && <span aria-label="重要な試験">🎓</span>}
                         {ev.star && <span style={{ color: 'var(--brass-bright)' }} aria-label="重要">★</span>}
                         {TYPE_ICONS[ev.type] ? `${TYPE_ICONS[ev.type]} ` : ''}{ev.title}
                         {ev.isRecurring && <Repeat size={11} style={{ color: 'var(--brass-bright)' }} aria-label="繰り返し予定" />}
@@ -951,6 +976,11 @@ function VoyageLog() {
                       <button onClick={() => setAlarmEv(ev)} aria-label="この予定のアラーム" title="アラーム" className="p-1 rounded-md text-xs" style={{ background: 'transparent', opacity: EvAlarms.minutesFor(ev).m === null ? 0.45 : 1 }}>
                         🔔
                       </button>
+                      {ev.readOnly && (
+                        <button onClick={() => { const k = starFeedKey(ev.masterId, ev); const on = !BigExams.has(k); BigExams.set(k, on); showToast(on ? '🎓 重要な試験にしました' : '重要な試験の印を外しました'); }} aria-label={isBigExam(ev) ? '重要な試験の印を外す' : '重要な試験にする'} title="重要な試験" aria-pressed={isBigExam(ev)} className="p-1 rounded-md text-xs" style={{ background: 'transparent', opacity: isBigExam(ev) ? 1 : 0.45 }}>
+                          🎓
+                        </button>
+                      )}
                       {ev.readOnly && (
                         <button onClick={() => copyToMine(ev)} aria-label="自分の予定にコピー" title="自分の予定にコピー" className="p-1.5 rounded-md" style={{ color: 'var(--parchment-dim)', background: 'transparent' }}>
                           <Plus size={14} />
@@ -1405,6 +1435,21 @@ function VoyageLog() {
                 <span className="flex-1">
                   <span className="font-medium">重要な予定</span>
                   <span className="block text-[11px]" style={{ color: '#5B6D7A' }}>「★ 大事な予定」とウィジェットに、あと何日かを出します</span>
+                </span>
+              </button>
+              )}
+              {!form._gcal && (
+              <button
+                type="button"
+                onClick={() => setForm({ ...form, bigExam: !form.bigExam })}
+                className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left"
+                style={{ border: '1px solid ' + (form.bigExam ? 'var(--brass)' : 'var(--chart-line)'), background: form.bigExam ? 'rgba(201,161,92,0.18)' : '#fff', color: 'var(--ink-deep)' }}
+                aria-pressed={form.bigExam}
+              >
+                <span className="text-lg leading-none" style={{ opacity: form.bigExam ? 1 : 0.35 }}>🎓</span>
+                <span className="flex-1">
+                  <span className="font-medium">重要な試験（入試・共通テストなど）</span>
+                  <span className="block text-[11px]" style={{ color: '#5B6D7A' }}>「★ 大事な予定」とウィジェットの、いちばん上にあと何日かを出します</span>
                 </span>
               </button>
               )}

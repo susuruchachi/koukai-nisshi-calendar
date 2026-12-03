@@ -24,7 +24,7 @@
   const DEL_KEY = 'koukai-nisshi-deleted';
   const OWNER_KEY = 'koukai-nisshi-owner';
   // budget・income：予定にかかりそうなお金・入るお金（すする帳簿と連携。すするanki は使わない）
-  const SHARED = ['title', 'date', 'allDay', 'startTime', 'endTime', 'location', 'notes', 'recurrence', 'excludedDates', 'type', 'end', 'star', 'gcalId', 'budget', 'income'];
+  const SHARED = ['title', 'date', 'allDay', 'startTime', 'endTime', 'location', 'notes', 'recurrence', 'excludedDates', 'type', 'end', 'star', 'gcalId', 'budget', 'income', 'bigExam'];
 
   let auth = null, db = null, user = null, unsub = null, remote = {}, remoteDiary = {}, ready = false, lastError = '';
   let lastSyncAt = 0, pending = false, online = typeof navigator === 'undefined' || navigator.onLine !== false;
@@ -259,7 +259,7 @@
   }
 
   // ---- そのほかの設定など（Googleカレンダーの設定 gcalCfg・読んだ予定 gcalFeed）：文書の1つの項目を、まるごと入れかえる ----
-  const EXTRA_NAMES = ['gcalCfg', 'gcalFeed', 'evAlarms']; // evAlarms：予定のアラーム（event-alarms.js）
+  const EXTRA_NAMES = ['gcalCfg', 'gcalFeed', 'evAlarms', 'bigExams']; // evAlarms：予定のアラーム（event-alarms.js）
   const extras = {}, extraFns = {};
   function noteExtra(name, v) {
     const old = extras[name];

@@ -73,7 +73,8 @@ public class StarWidget extends AppWidgetProvider {
             if (seen.contains(k)) continue;
             seen.add(k); out.add(x);
         }
-        out.sort((a, b) -> a.optString("d").compareTo(b.optString("d")));
+        // 🎓 重要な試験（x: 1）をいちばん上に（1.13.0 から）。その中・ほかは日付順
+        out.sort((a, b) -> a.optInt("x", 0) != b.optInt("x", 0) ? b.optInt("x", 0) - a.optInt("x", 0) : a.optString("d").compareTo(b.optString("d")));
         return out;
     }
 
