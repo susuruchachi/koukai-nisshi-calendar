@@ -10,6 +10,7 @@
 // ・タスク・目標（planner.js）も、同じ文書の tasks / goals = { id: 中身（消したものは { deleted: true, at }）} に、1つずつ新しい方を使って入れる（attachMap）
 // ・できた事日記（diary.js）も、同じ文書の diary = { 'YYYY-MM-DD': { items, anki, at } } に入れる（日ごとに新しい方を使う）
 //   すするanki は events しか読まないので、diary を足してもすするanki には影響しない
+// ・すする学習（すするanki の study/）の毎日の学習時間 study = { 日付: { ms, subjects } }（すする学習が書く。こちらは読むだけで、できた事日記に出す）
 // ・すするanki の毎日の記録 susuru_anki_logs/{日付}_{uid} = { answered: 解いた数, correct: 正解した数 }（すするanki が1問ごとに書く・本人は読める）を
 //   読んで、できた事日記の「すするanki でできた単語」に使う（ログインしていれば、同期がオフでも読む。こちらからは書かない）
 // ・すするanki の「見るだけ」の予定（anki-feeds.js）：URL で購読したカレンダー（susuru_anki_ical：本人だけ読める・.ics を gzip したもの）と
@@ -31,6 +32,7 @@
   let getLocal = () => [], applyLocal = () => {};
   let getDiary = null, applyDiary = () => {};
   let ankiLogs = {}, ankiUnsub = null, ankiToday = '';
+  let studyDays = {}; // ★ すする学習（すするanki の study/）が書く、毎日の学習時間 study = { 'YYYY-MM-DD': { ms, subjects: { 科目: ms } } }。読むだけ
   const FEEDS_ON_KEY = 'koukai-nisshi-feeds-on', FEEDS_CACHE = 'koukai-nisshi-feeds';
   let feedSubs = {}, feedGroups = [], feedUnsubs = [], feedError = '', feedUid = '';
   try { const c = JSON.parse(localStorage.getItem(FEEDS_CACHE) || '{}') || {}; feedSubs = c.subs || {}; feedGroups = c.groups || []; feedUid = c.uid || ''; } catch (e) {}
@@ -53,6 +55,7 @@
       goalCount: Object.values((maps.goals || {}).remote || {}).filter((x) => x && !x.deleted).length,
       lastSyncAt, pending, online,
       ankiLogs,
+      studyDays,
       feedsOn: feedsOn(),
       feeds: feedsOn() && user ? feedList : [],
       feedInfo: {
@@ -270,7 +273,7 @@
 
   function start() {
     if (unsub) { try { unsub(); } catch (e) {} unsub = null; }
-    ready = false; remote = {}; remoteDiary = {}; lastError = '';
+    ready = false; remote = {}; remoteDiary = {}; studyDays = {}; lastError = '';
     MAP_NAMES.forEach((n) => { maps[n].remote = {}; });
     if (!user || !isOn() || !db) { emit(); return; }
     const uid = user.uid;
@@ -280,6 +283,7 @@
       if (!user || user.uid !== uid) return;
       remote = (snap.exists && snap.data().events) || {};
       remoteDiary = (snap.exists && snap.data().diary) || {};
+      studyDays = (snap.exists && snap.data().study) || {};
       MAP_NAMES.forEach((n) => { maps[n].remote = (snap.exists && snap.data()[n]) || {}; });
       EXTRA_NAMES.forEach((n) => noteExtra(n, snap.exists ? snap.data()[n] : undefined));
       const meta = snap.metadata || {};
