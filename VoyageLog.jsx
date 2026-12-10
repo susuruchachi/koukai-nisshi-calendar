@@ -32,6 +32,9 @@ const moneyOf = (s) => {
 };
 const yenOf = (n) => '¥' + Math.round(n || 0).toLocaleString('ja-JP');
 
+// ★ すする学習の時間（ミリ秒）を「1時間20分」に
+function fmtStudyMs(ms) { const m = Math.round((ms || 0) / 60000); return m < 60 ? `${m}分` : `${Math.floor(m / 60)}時間${m % 60 ? (m % 60) + '分' : ''}`; }
+
 function VoyageLog() {
   const [events, setEvents] = useState([]);
   const [loaded, setLoaded] = useState(false);
@@ -384,6 +387,7 @@ function VoyageLog() {
   // すするanki の記録（その日に解いた数・正解数）。ログインしていれば sync.js が読む。日記に入れるのは解いた数（answered）
   const ankiLogs = (sync && sync.ankiLogs) || {};
   const selAnkiLog = ankiLogs[selectedKey] || null;
+  const selStudy = ((sync && sync.studyDays) || {})[selectedKey] || null; // ★ すする学習の、その日の学習時間
   const loggedIn = !!(sync && sync.user);
   useEffect(() => {
     if (loggedIn && window.VoyageSync && window.VoyageSync.askAnkiDay) window.VoyageSync.askAnkiDay(selectedKey);
@@ -1203,6 +1207,19 @@ function VoyageLog() {
                     )}
                   </>
                 )}
+              </div>
+            )}
+
+            {selStudy && selStudy.ms > 0 && (
+              <div className="flex items-start gap-2 mt-2 pt-2 text-xs" style={{ borderTop: '1px dashed var(--chart-line)', color: 'var(--parchment)' }}>
+                <span aria-hidden="true">⏱</span>
+                <div className="flex-1 min-w-0">
+                  すする学習：<b style={{ color: 'var(--brass-bright)' }}>{fmtStudyMs(selStudy.ms)}</b>
+                  <div className="text-[11px] mt-0.5" style={{ color: 'var(--parchment-dim)' }}>
+                    {Object.entries(selStudy.subjects || {}).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${fmtStudyMs(v)}`).join('・')}
+                  </div>
+                </div>
+                <a href="https://susuruchachi.github.io/-anki0.02.03.000-0-c/study/" target="_blank" rel="noopener" className="underline text-[11px] shrink-0" style={{ color: 'var(--parchment-dim)' }}>開く</a>
               </div>
             )}
 
