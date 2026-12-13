@@ -61,6 +61,10 @@ function VoyageLog() {
   const [syncOpen, setSyncOpen] = useState(false);
   // 🔔 予定のアラーム（event-alarms.js）：設定の画面・1つの予定だけの画面
   const [alarmsOpen, setAlarmsOpen] = useState(false);
+  const [calMenuOpen, setCalMenuOpen] = useState(false);
+  // 📚 カレンダーごとの表示オン/オフ（calendars.js。この端末だけ）
+  const [calHidden, setCalHidden] = useState(() => CalVis.hidden());
+  useEffect(() => CalVis.subscribe(() => setCalHidden(CalVis.hidden())), []);
   const [alarmEv, setAlarmEv] = useState(null);
   const [evAlarmTick, setEvAlarmTick] = useState(0);
   useEffect(() => EvAlarms.subscribe(() => setEvAlarmTick((n) => n + 1)), []);
@@ -145,6 +149,9 @@ function VoyageLog() {
   // Googleカレンダーの予定（選んだカレンダー。見るだけ）も
   const gcFeeds = (gc && gc.feedItems) || NO_FEEDS;
   const feeds = useMemo(() => (klFeeds.length || gcFeeds.length ? ankiFeeds.concat(klFeeds, gcFeeds) : ankiFeeds), [ankiFeeds, klFeeds, gcFeeds]);
+  // 表示オンのカレンダーだけ（カレンダー・★ 大事な予定・ウィジェットに出す。アラームは feeds のまま）
+  const shownFeeds = useMemo(() => calVisibleFeeds(feeds, calHidden), [feeds, calHidden]);
+  const shownEvents = calHidden.own ? NO_FEEDS : events;
   // 航海日誌の予定を Googleカレンダー（「航海日誌」カレンダー）に書く：予定が変わったら少し待って送る
   // Google の「航海日誌」カレンダーで直された予定は、persist で航海日誌に入れる（ほかの端末・すするanki にも届く）
   const persistRef = useRef(null);
@@ -156,7 +163,7 @@ function VoyageLog() {
   // 🎓 見るだけの予定の「重要な試験」の印（stars.js の BigExams）が変わったら、★ 大事な予定・ウィジェットを作り直す
   const [bigExamTick, setBigExamTick] = useState(0);
   useEffect(() => BigExams.subscribe(() => setBigExamTick((n) => n + 1)), []);
-  useEffect(() => { if (loaded) koukaiSendWidget(events, diary, feeds); }, [events, diary, feeds, loaded, bigExamTick]);
+  useEffect(() => { if (loaded) koukaiSendWidget(shownEvents, diary, shownFeeds); }, [shownEvents, diary, shownFeeds, loaded, bigExamTick]);
 
   // 日記の欄へ移る（ウィジェットの「できた事を書く」・?view=diary から）
   const openDiary = useCallback((key) => {
@@ -210,7 +217,7 @@ function VoyageLog() {
     return () => window.removeEventListener('koukai-apk', on);
   }, []);
   // 予定を書いている途中・ログインの途中は、アプリを閉じても入れ替えない
-  useEffect(() => { koukaiApkSetIdle(!modalOpen && !syncOpen && !taskEdit && !goalEdit && !alarmsOpen && !alarmEv); }, [modalOpen, syncOpen, taskEdit, goalEdit, alarmsOpen, alarmEv]);
+  useEffect(() => { koukaiApkSetIdle(!modalOpen && !syncOpen && !taskEdit && !goalEdit && !alarmsOpen && !alarmEv && !calMenuOpen); }, [modalOpen, syncOpen, taskEdit, goalEdit, alarmsOpen, alarmEv, calMenuOpen]);
 
   // Android アプリの戻るボタン：開いている画面を閉じる（閉じたら true）
   const openLayers = useRef({});
@@ -327,14 +334,14 @@ function VoyageLog() {
 
   const eventsByDate = useMemo(() => {
     const map = {};
-    for (const ev of events) {
+    for (const ev of shownEvents) {
       const occurrences = expandEventOccurrences(ev, occurrenceRange.start, occurrenceRange.end);
       for (const occ of occurrences) {
         if (!map[occ.occurrenceDate]) map[occ.occurrenceDate] = [];
         map[occ.occurrenceDate].push(occ);
       }
     }
-    for (const occ of ankiFeedOccurrences(feeds, occurrenceRange.start, occurrenceRange.end)) {
+    for (const occ of ankiFeedOccurrences(shownFeeds, occurrenceRange.start, occurrenceRange.end)) {
       if (!map[occ.occurrenceDate]) map[occ.occurrenceDate] = [];
       map[occ.occurrenceDate].push(occ);
     }
@@ -346,11 +353,11 @@ function VoyageLog() {
       });
     }
     return map;
-  }, [events, feeds, occurrenceRange]);
+  }, [shownEvents, shownFeeds, occurrenceRange]);
   const selectedEvents = eventsByDate[selectedKey] || [];
   const todayStr = todayKey();
   // ★ 大事な予定（いちばん近い回。stars.js）
-  const starList = useMemo(() => starUpcoming(events, feeds, todayStr), [events, feeds, todayStr, bigExamTick]);
+  const starList = useMemo(() => starUpcoming(shownEvents, shownFeeds, todayStr), [shownEvents, shownFeeds, todayStr, bigExamTick]);
   // その日が期限のタスク・カレンダーの印
   const tasksByDue = useMemo(() => { const m = {}; tasks.forEach((t) => { if (t.due) (m[t.due] = m[t.due] || []).push(t); }); return m; }, [tasks]);
   const selTasks = sortTasks(tasksByDue[selectedKey] || []);
@@ -594,6 +601,14 @@ function VoyageLog() {
   // 開いたときに一度、そっと確かめる（新しい版があれば、ボタンに 🆕 を付ける）
   useEffect(() => { const t = setTimeout(() => checkUpdates(true), 4000); return () => clearTimeout(t); }, []);
 
+  // 📚 カレンダーごとに .ics に書き出す（横のメニューから）
+  const handleExportCal = (cal) => {
+    const r = calBuildExport(cal, events, feeds);
+    if (!r.count) { showToast('書き出す予定がありません', 'error'); return; }
+    downloadICS(r.filename, r.ics);
+    showToast(`「${cal.key === 'own' ? '自分の予定' : cal.name}」の${r.count}件を書き出しました`);
+  };
+
   const handleExportAll = () => {
     if (events.length === 0) {
       showToast('書き出す予定がありません', 'error');
@@ -632,6 +647,8 @@ function VoyageLog() {
           animation: compass-drift 220s linear infinite;
           transform-origin: 50% 50%;
         }
+        .cal-drawer { animation: cal-drawer-in 0.18s ease-out; }
+        @keyframes cal-drawer-in { from { transform: translateX(-100%); } to { transform: translateX(0); } }
         @keyframes compass-drift {
           from { transform: rotate(0deg); }
           to { transform: rotate(360deg); }
@@ -700,13 +717,22 @@ function VoyageLog() {
 
           <div className="relative flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Anchor size={18} style={{ color: 'var(--brass)' }} aria-hidden="true" />
-              <h1 className="font-display text-lg tracking-wide">航海日誌</h1>
+              <button
+                onClick={() => setCalMenuOpen(true)}
+                className="text-sm px-2 py-1 rounded-md leading-none"
+                style={{ color: 'var(--brass-bright)', border: '1px solid var(--chart-line)', background: 'transparent' }}
+                aria-label="カレンダーの一覧（表示・書き出し）"
+                title="カレンダーの一覧"
+              >
+                ☰{Object.keys(calHidden).length > 0 && <span className="ml-0.5 text-[10px] align-top" style={{ color: 'var(--brass)' }}>●</span>}
+              </button>
+              <Anchor size={18} className="hidden sm:block" style={{ color: 'var(--brass)' }} aria-hidden="true" />
+              <h1 className="font-display text-lg tracking-wide whitespace-nowrap">航海日誌</h1>
             </div>
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setSyncOpen(true)}
-                className="font-mono text-xs px-2.5 py-1.5 rounded-md"
+                className="font-mono text-xs px-2.5 py-1.5 rounded-md whitespace-nowrap"
                 style={{ color: sync && sync.on && sync.ready ? 'var(--ink-deep)' : 'var(--brass-bright)', border: '1px solid var(--chart-line)', background: sync && sync.on && sync.ready ? 'var(--brass)' : 'transparent' }}
                 aria-label="同期とログイン"
               >
@@ -723,7 +749,7 @@ function VoyageLog() {
               </button>
               <button
                 onClick={goToday}
-                className="font-mono text-xs px-2.5 py-1.5 rounded-md"
+                className="font-mono text-xs px-2.5 py-1.5 rounded-md whitespace-nowrap"
                 style={{ color: 'var(--brass-bright)', border: '1px solid var(--chart-line)', background: 'transparent' }}
               >
                 今日
@@ -1736,6 +1762,7 @@ function VoyageLog() {
         );
       })()}
 
+      {calMenuOpen && <CalendarMenu events={events} feeds={feeds} onClose={() => setCalMenuOpen(false)} onExport={handleExportCal} onOpenSync={() => { setCalMenuOpen(false); setSyncOpen(true); }} />}
       {alarmsOpen && <EvAlarmSettings events={events} feeds={feeds} onClose={() => setAlarmsOpen(false)} />}
       {alarmEv && <EvAlarmEventSheet ev={alarmEv} onClose={() => setAlarmEv(null)} onOpenSettings={() => { setAlarmEv(null); setAlarmsOpen(true); }} />}
 

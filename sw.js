@@ -1,6 +1,6 @@
 // Service Worker: オフラインキャッシュ & PWAインストール要件を満たすため
 // バージョンを上げるとキャッシュが入れ替わります。ファイルを更新したら CACHE_NAME を変更してください。
-const CACHE_NAME = 'voyagelog-cache-v24';
+const CACHE_NAME = 'voyagelog-cache-v25';
 
 const APP_SHELL = [
   './',
@@ -19,9 +19,11 @@ const APP_SHELL = [
   './anki-feeds.js',
   './stars.js',
   './event-alarms.js',
+  './calendars.js',
   './planner.js',
   './planner-ui.jsx',
   './event-alarms-ui.jsx',
+  './calendar-menu.jsx',
   './app-bridge.js',
   './icons.jsx',
   './VoyageLog.jsx',

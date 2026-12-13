@@ -16,6 +16,8 @@ index.html          … 全ファイルを読み込むシェル(この順序を�
   │    └─ depends on: date-utils.js
   ├─ anki-feeds.js     すするanki の見るだけの予定（URL で購読したカレンダー・グループの予定）を読んで、その日の予定にする
   │    └─ depends on: date-utils.js, recurrence.js
+  ├─ calendars.js      📚 カレンダーの一覧（カレンダーごとの表示オン/オフ・カレンダーごとの .ics 書き出し）
+  │    └─ depends on: date-utils.js, ics-export.js, event-alarms.js
   ├─ app-bridge.js     Android アプリとのやりとり（ウィジェットに渡すデータ・.ics の保存・ウィジェットから開く）
   │    └─ depends on: date-utils.js, recurrence.js, diary.js
   ├─ icons.jsx         lucide-react の代わりのインラインSVGアイコン
@@ -179,6 +181,14 @@ Android のアイコンを変えたら APK も作り直してください。ア�
   - 🗺️ 道のり：目標ごとの帯を月の目盛りの上に（今日の赤い線・ステップの期限の点）
 - 保存：localStorage の `koukai-nisshi-tasks` / `koukai-nisshi-goals` = `{ id: 中身 }`（消したものは `{ deleted: true, at }`）。
   同期：Firestore の `susuru_anki_cal/{uid}` の `tasks` / `goals` に1つずつ新しい方（`at`）を使って入れる（sync.js の `attachMap`。ルールの変更は不要）
+
+## 📚 カレンダーの一覧（calendars.js・calendar-menu.jsx）
+
+左上の「☰」で横のメニューが開き、カレンダーが並ぶ：自分の予定（航海日誌・すするanki）・Googleカレンダー（選んだカレンダーごと）・URL で購読したカレンダー・すするanki のグループ・すする帳簿。
+- **チェックを外すと表示しない**（この端末だけ。localStorage の `koukai-hidden-cals`）。カレンダー・その日の予定・★ 大事な予定・ウィジェットから外す。アラームは今までどおり（止めたいときは 🔔 の画面）。何か外していると「☰」に ● が付く
+- カレンダーの key はアラームと同じ（event-alarms.js の `evAlarmSource`：`own`・`gcal:…`・`sub:…`・`group:…`・`kashikari`）
+- **⬇ でそのカレンダーだけ .ics に書き出す**（`X-WR-CALNAME` にカレンダー名）。表示オフのカレンダーも書き出せる。Googleカレンダー・購読したカレンダーは、いま読めている分（Google は2か月前〜1年先で、繰り返しは1回ずつ）
+- 下の「すべての予定を書き出す」は今までどおり自分の予定だけ
 
 ## ★ 大事な予定（stars.js）
 
