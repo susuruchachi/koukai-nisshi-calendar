@@ -441,8 +441,14 @@ function VoyageLog() {
       startTime: ev.startTime || '09:00', endTime: ev.endTime || ev.startTime || '10:00', location: ev.location || '', notes: ev.notes || '' });
     setModalOpen(true);
   };
+  // 新しい予定の保存先（'' = 航海日誌。'account|calId' = その Googleカレンダーに直接）。前に選んだものを覚えておく
+  const GCAL_DEST_KEY = 'koukai-nisshi-gcal-dest';
+  const gcalDests = gc && gc.on && window.KoukaiGcal && window.KoukaiGcal.writableCalendars ? window.KoukaiGcal.writableCalendars() : [];
   const openAddModal = (dateStr) => {
-    setForm(emptyForm(dateStr || selectedKey));
+    let dest = '';
+    try { dest = localStorage.getItem(GCAL_DEST_KEY) || ''; } catch (e) {}
+    if (dest && !gcalDests.some((c) => `${c.account}|${c.calId}` === dest)) dest = '';
+    setForm({ ...emptyForm(dateStr || selectedKey), dest });
     setModalOpen(true);
   };
   const openEditModal = (ev) => {
@@ -551,6 +557,20 @@ function VoyageLog() {
       budget: moneyOf(form.budget),
       income: moneyOf(form.income),
     };
+
+    // 📆 Googleカレンダーに直接足す（航海日誌には入れない。Google から読んで出す）
+    if (!form.id && form.dest) {
+      const c = gcalDests.find((x) => `${x.account}|${x.calId}` === form.dest);
+      if (!c) { showToast('その Googleカレンダーが見つかりません（「☁️」で Google とつなぎ直してください）', 'error'); return; }
+      try {
+        await window.KoukaiGcal.createGoogleEvent({ account: c.account, calId: c.calId, ev: baseData });
+        try { localStorage.setItem(GCAL_DEST_KEY, form.dest); } catch (e) {}
+        setModalOpen(false);
+        showToast(c.shown ? `Googleカレンダー「${c.name}」に足しました` : `Googleカレンダー「${c.name}」に足しました（航海日誌に出すなら「☁️」で、このカレンダーを選んでください）`);
+      } catch (e) { showToast(`Google に足せませんでした（${e.message}）`, 'error'); }
+      return;
+    }
+    if (!form.id) { try { localStorage.setItem(GCAL_DEST_KEY, ''); } catch (e) {} }
 
     let next;
     if (form.id) {
@@ -1412,6 +1432,26 @@ function VoyageLog() {
                 />
               </label>
 
+              {!form.id && !form._gcal && gcalDests.length > 0 && (
+                <label className="field block">
+                  <span className="text-xs font-medium block mb-1">📆 保存先</span>
+                  <select value={form.dest || ''} onChange={(e) => setForm({ ...form, dest: e.target.value })} className="w-full px-3 py-2 rounded-lg text-sm">
+                    <option value="">⚓ 航海日誌（すするanki とも同期）</option>
+                    {gcalDests.map((c) => (
+                      <option key={c.account + '|' + c.calId} value={`${c.account}|${c.calId}`}>
+                        📆 {c.name}{c.primary ? '（メイン）' : ''}{gc.accounts && gc.accounts.length > 1 ? ` — ${c.account}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  {form.dest && (
+                    <span className="block text-[11px] mt-1 leading-relaxed" style={{ color: '#5B6D7A' }}>
+                      Googleカレンダーに直接足します（Google の予定になります。★・試験・お金の欄はありません）。
+                      {(gcalDests.find((c) => `${c.account}|${c.calId}` === form.dest) || {}).shown === false ? 'このカレンダーは航海日誌に出していないので、Google でだけ見えます。' : ''}
+                    </span>
+                  )}
+                </label>
+              )}
+
               <div className="flex gap-2 items-end">
                 <label className="field block flex-1">
                   <span className="text-xs font-medium block mb-1">{form.end ? 'はじめの日' : '日付'}</span>
@@ -1466,7 +1506,7 @@ function VoyageLog() {
                   📆 Googleカレンダー「{form._gcal.calName}」の予定を直します（Google にすぐ書きます）。{form._gcal.recurring ? '繰り返しの予定は、この回だけ直します。' : ''}
                 </p>
               )}
-              {!form._gcal && (
+              {!form._gcal && !form.dest && (
               <button
                 type="button"
                 onClick={() => setForm({ ...form, star: !form.star })}
@@ -1481,7 +1521,7 @@ function VoyageLog() {
                 </span>
               </button>
               )}
-              {!form._gcal && (
+              {!form._gcal && !form.dest && (
               <button
                 type="button"
                 onClick={() => setForm({ ...form, bigExam: !form.bigExam })}
@@ -1647,7 +1687,7 @@ function VoyageLog() {
               )}
               </>)}
 
-              {!form._gcal && (<>
+              {!form._gcal && !form.dest && (<>
               <div className="grid grid-cols-2 gap-3">
                 <label className="field block">
                   <span className="text-xs font-medium block mb-1">💰 かかりそうなお金（予算）</span>
@@ -1702,7 +1742,7 @@ function VoyageLog() {
                 className="flex-1 py-2.5 rounded-lg text-sm font-medium"
                 style={{ background: 'var(--ink-deep)', color: 'var(--parchment)' }}
               >
-                保存
+                {!form.id && form.dest ? 'Google に足す' : '保存'}
               </button>
             </div>
           </div>

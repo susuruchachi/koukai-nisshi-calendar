@@ -696,6 +696,27 @@
     await api(`/calendars/${encodeURIComponent(f.calId)}/events/${encodeURIComponent(f.eventId)}`, { method: 'PATCH', body }, f.account || mainEmail());
     await pull(); saveCache(); emit();
   }
+  // 新しい予定を、選んだ Googleカレンダー（メインや家族のカレンダーなど）に直接足す（航海日誌には入れず、Google の予定として持つ）
+  // f = { account, calId, ev }（ev は航海日誌の予定の形。繰り返しも送る。★・種類の絵文字・航海日誌の印は付けない）
+  async function createGoogleEvent(f) {
+    const who = f.account || mainEmail();
+    await ensureTokenFor(who);
+    const body = toGoogle({ ...f.ev, id: 'new', star: false, type: '' });
+    body.description = f.ev.notes || '';
+    delete body.extendedProperties; delete body.status;
+    const made = await api(`/calendars/${encodeURIComponent(f.calId)}/events`, { method: 'POST', body }, who);
+    await pull(); saveCache(); emit();
+    return made;
+  }
+  // 予定を足せる Googleカレンダー（書きこめるもの。「航海日誌」カレンダーはのぞく）：[{ account, calId, name, color, primary, shown }]
+  function writableCalendars() {
+    const out = [];
+    cfg.accounts.forEach((a) => (rtOf(a.email).calendars || []).forEach((c) => {
+      if (!c.canEdit || c.id === st.calId || c.name === '航海日誌') return;
+      out.push({ account: a.email, calId: c.id, name: c.name, color: c.color, primary: !!c.primary, shown: (a.selected || []).includes(c.id) });
+    }));
+    return out;
+  }
   async function deleteGoogleEvent(f) {
     await ensureTokenFor(f.account || mainEmail());
     try { await api(`/calendars/${encodeURIComponent(f.calId)}/events/${encodeURIComponent(f.eventId)}`, { method: 'DELETE' }, f.account || mainEmail()); }
@@ -754,7 +775,7 @@
       const a = cfg.accounts.find((x) => x.email === email); if (!a) return;
       a.selected = ids; saveCfg(); emit(); return sync(false);
     },
-    saveGoogleEvent, deleteGoogleEvent,
+    saveGoogleEvent, deleteGoogleEvent, createGoogleEvent, writableCalendars,
     _toGoogle: toGoogle, _fromGoogle: fromGoogle, _fromGoogleOwn: fromGoogleOwn, _gid: gid,
   };
 
