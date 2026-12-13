@@ -708,6 +708,27 @@
     await pull(); saveCache(); emit();
     return made;
   }
+  // Google の予定を、ほかの Googleカレンダーに移す（src = 予定の gcal { account, calId, eventId }、dest = { account, calId }）
+  // 同じアカウントなら Google の「移動」。ちがうアカウントなら、写して足してから元を消す
+  async function moveGoogleEvent(src, dest) {
+    const from = src.account || mainEmail(), to = dest.account || mainEmail();
+    const enc = encodeURIComponent;
+    await ensureTokenFor(from);
+    if (from === to) {
+      await api(`/calendars/${enc(src.calId)}/events/${enc(src.eventId)}/move?destination=${enc(dest.calId)}`, { method: 'POST' }, from);
+    } else {
+      await ensureTokenFor(to);
+      const it = await api(`/calendars/${enc(src.calId)}/events/${enc(src.eventId)}`, {}, from);
+      const body = { summary: it.summary || '', description: it.description || '', location: it.location || '', start: it.start, end: it.end };
+      if (it.recurrence) body.recurrence = it.recurrence;
+      await api(`/calendars/${enc(dest.calId)}/events`, { method: 'POST', body }, to);
+      try { await api(`/calendars/${enc(src.calId)}/events/${enc(src.eventId)}`, { method: 'DELETE' }, from); }
+      catch (e) { if (e.status !== 404 && e.status !== 410) throw e; }
+    }
+    feed = feed.filter((x) => !(x.ev && x.ev.gcal && x.ev.gcal.eventId === src.eventId && x.ev.gcal.calId === src.calId));
+    feedAt = Date.now();
+    await pull(); saveCache(); shareFeed(); emit();
+  }
   // 予定を足せる Googleカレンダー（書きこめるもの。「航海日誌」カレンダーはのぞく）：[{ account, calId, name, color, primary, shown }]
   function writableCalendars() {
     const out = [];
@@ -775,7 +796,7 @@
       const a = cfg.accounts.find((x) => x.email === email); if (!a) return;
       a.selected = ids; saveCfg(); emit(); return sync(false);
     },
-    saveGoogleEvent, deleteGoogleEvent, createGoogleEvent, writableCalendars,
+    saveGoogleEvent, deleteGoogleEvent, createGoogleEvent, moveGoogleEvent, writableCalendars,
     _toGoogle: toGoogle, _fromGoogle: fromGoogle, _fromGoogleOwn: fromGoogleOwn, _gid: gid,
   };
 

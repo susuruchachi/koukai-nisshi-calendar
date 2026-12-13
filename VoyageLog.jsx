@@ -444,6 +444,12 @@ function VoyageLog() {
   // 新しい予定の保存先（'' = 航海日誌。'account|calId' = その Googleカレンダーに直接）。前に選んだものを覚えておく
   const GCAL_DEST_KEY = 'koukai-nisshi-gcal-dest';
   const gcalDests = gc && gc.on && window.KoukaiGcal && window.KoukaiGcal.writableCalendars ? window.KoukaiGcal.writableCalendars() : [];
+  const gcalDestKey = (account, calId) => `${account || ''}|${calId}`;
+  // 'account|calId' から保存先を探す（古い予定でアカウントが空のときは、カレンダーだけで）
+  const findGcalDest = (key) => {
+    const [a, id] = [key.slice(0, key.lastIndexOf('|')), key.slice(key.lastIndexOf('|') + 1)];
+    return gcalDests.find((c) => c.calId === id && (!a || c.account === a)) || null;
+  };
   const openAddModal = (dateStr) => {
     let dest = '';
     try { dest = localStorage.getItem(GCAL_DEST_KEY) || ''; } catch (e) {}
@@ -482,7 +488,8 @@ function VoyageLog() {
   const openGcalEdit = (ev) => {
     const d = ev.instanceDate || ev.occurrenceDate || ev.date;
     setForm({ ...emptyForm(d), title: ev.title || '', end: ev.spanEnd && ev.spanEnd > d ? ev.spanEnd : '', allDay: !!ev.allDay,
-      startTime: ev.startTime || '09:00', endTime: ev.endTime || ev.startTime || '10:00', location: ev.location || '', notes: ev.notes || '', _gcal: ev.gcal });
+      startTime: ev.startTime || '09:00', endTime: ev.endTime || ev.startTime || '10:00', location: ev.location || '', notes: ev.notes || '', _gcal: ev.gcal,
+      dest: `${ev.gcal.account || ''}|${ev.gcal.calId}` });
     setModalOpen(true);
   };
   const deleteGcalEvent = async (ev) => {
@@ -495,11 +502,29 @@ function VoyageLog() {
     if (form._gcal) {
       if (!form.title.trim()) { showToast('タイトルを入力してください', 'error'); return; }
       if (form.end && form.end < form.date) { showToast('最後の日は、はじめの日より後にしてください', 'error'); return; }
+      const g = form._gcal;
+      const fields = { title: form.title.trim(), date: form.date, end: form.end && form.end > form.date ? form.end : '',
+        allDay: form.allDay, startTime: form.startTime, endTime: form.endTime, location: form.location, notes: form.notes };
+      const here = gcalDestKey(g.account, g.calId);
+      const to = form.dest === undefined ? here : form.dest;
       try {
-        await window.KoukaiGcal.saveGoogleEvent({ ...form._gcal, title: form.title.trim(), date: form.date, end: form.end && form.end > form.date ? form.end : '',
-          allDay: form.allDay, startTime: form.startTime, endTime: form.endTime, location: form.location, notes: form.notes });
+        if (to === '') {
+          // 🔀 航海日誌に移す：航海日誌の予定にしてから、Google の予定を消す
+          await persist([...eventsRef.current, { ...fields, recurrence: null, excludedDates: [], id: generateId() }]);
+          await window.KoukaiGcal.deleteGoogleEvent(g);
+          setModalOpen(false); showToast(`「${g.calName}」から航海日誌に移しました`);
+          return;
+        }
+        await window.KoukaiGcal.saveGoogleEvent({ ...g, ...fields });
+        if (to !== here) {
+          const c = findGcalDest(to);
+          if (!c) { showToast('その Googleカレンダーが見つかりません', 'error'); return; }
+          await window.KoukaiGcal.moveGoogleEvent(g, { account: c.account, calId: c.calId });
+          setModalOpen(false); showToast(`Googleカレンダー「${c.name}」に移しました`);
+          return;
+        }
         setModalOpen(false); showToast('Googleカレンダーを直しました');
-      } catch (e) { showToast(`直せませんでした（${e.message}）`, 'error'); }
+      } catch (e) { showToast(`できませんでした（${e.message}）`, 'error'); }
       return;
     }
     if (!form.title.trim()) {
@@ -558,16 +583,18 @@ function VoyageLog() {
       income: moneyOf(form.income),
     };
 
-    // 📆 Googleカレンダーに直接足す（航海日誌には入れない。Google から読んで出す）
-    if (!form.id && form.dest) {
-      const c = gcalDests.find((x) => `${x.account}|${x.calId}` === form.dest);
+    // 📆 Googleカレンダーに直接足す・🔀 航海日誌の予定を Googleカレンダーに移す（航海日誌からは消す。Google から読んで出す）
+    if (form.dest) {
+      const c = findGcalDest(form.dest);
       if (!c) { showToast('その Googleカレンダーが見つかりません（「☁️」で Google とつなぎ直してください）', 'error'); return; }
       try {
         await window.KoukaiGcal.createGoogleEvent({ account: c.account, calId: c.calId, ev: baseData });
-        try { localStorage.setItem(GCAL_DEST_KEY, form.dest); } catch (e) {}
+        if (form.id) await persist(eventsRef.current.filter((ev) => ev.id !== form.id));
+        else { try { localStorage.setItem(GCAL_DEST_KEY, form.dest); } catch (e) {} }
         setModalOpen(false);
-        showToast(c.shown ? `Googleカレンダー「${c.name}」に足しました` : `Googleカレンダー「${c.name}」に足しました（航海日誌に出すなら「☁️」で、このカレンダーを選んでください）`);
-      } catch (e) { showToast(`Google に足せませんでした（${e.message}）`, 'error'); }
+        const verb = form.id ? '移しました' : '足しました';
+        showToast(c.shown ? `Googleカレンダー「${c.name}」に${verb}` : `Googleカレンダー「${c.name}」に${verb}（航海日誌に出すなら「☁️」で、このカレンダーを選んでください）`);
+      } catch (e) { showToast(`Google に${form.id ? '移せ' : '足せ'}ませんでした（${e.message}）`, 'error'); }
       return;
     }
     if (!form.id) { try { localStorage.setItem(GCAL_DEST_KEY, ''); } catch (e) {} }
@@ -1432,22 +1459,33 @@ function VoyageLog() {
                 />
               </label>
 
-              {!form.id && !form._gcal && gcalDests.length > 0 && (
+              {gcalDests.length > 0 && (!form._gcal || (form._gcal.editable && !form._gcal.recurring)) && (
                 <label className="field block">
-                  <span className="text-xs font-medium block mb-1">📆 保存先</span>
+                  <span className="text-xs font-medium block mb-1">{form.id || form._gcal ? '📆 カレンダー（変えると、そこに移します）' : '📆 保存先'}</span>
                   <select value={form.dest || ''} onChange={(e) => setForm({ ...form, dest: e.target.value })} className="w-full px-3 py-2 rounded-lg text-sm">
                     <option value="">⚓ 航海日誌（すするanki とも同期）</option>
+                    {form._gcal && !findGcalDest(gcalDestKey(form._gcal.account, form._gcal.calId)) && (
+                      <option value={gcalDestKey(form._gcal.account, form._gcal.calId)}>📆 {form._gcal.calName}</option>
+                    )}
                     {gcalDests.map((c) => (
-                      <option key={c.account + '|' + c.calId} value={`${c.account}|${c.calId}`}>
+                      <option key={c.account + '|' + c.calId} value={form._gcal && c.calId === form._gcal.calId && (!form._gcal.account || c.account === form._gcal.account) ? gcalDestKey(form._gcal.account, form._gcal.calId) : `${c.account}|${c.calId}`}>
                         📆 {c.name}{c.primary ? '（メイン）' : ''}{gc.accounts && gc.accounts.length > 1 ? ` — ${c.account}` : ''}
                       </option>
                     ))}
                   </select>
-                  {form.dest && (
+                  {form._gcal && form.dest === '' && (
                     <span className="block text-[11px] mt-1 leading-relaxed" style={{ color: '#5B6D7A' }}>
-                      Googleカレンダーに直接足します（Google の予定になります。★・試験・お金の欄はありません）。
-                      {(gcalDests.find((c) => `${c.account}|${c.calId}` === form.dest) || {}).shown === false ? 'このカレンダーは航海日誌に出していないので、Google でだけ見えます。' : ''}
+                      航海日誌の予定にして、Googleカレンダー「{form._gcal.calName}」からは消します。
                     </span>
+                  )}
+                  {!form._gcal && form.dest && (
+                    <span className="block text-[11px] mt-1 leading-relaxed" style={{ color: '#5B6D7A' }}>
+                      {form.id ? 'Googleカレンダーに移し、航海日誌からは消します（Google の予定になります。★・試験・お金の欄はなくなります）。' : 'Googleカレンダーに直接足します（Google の予定になります。★・試験・お金の欄はありません）。'}
+                      {(findGcalDest(form.dest) || {}).shown === false ? 'このカレンダーは航海日誌に出していないので、Google でだけ見えます。' : ''}
+                    </span>
+                  )}
+                  {form._gcal && form.dest && findGcalDest(form.dest) && findGcalDest(form.dest).shown === false && (
+                    <span className="block text-[11px] mt-1 leading-relaxed" style={{ color: '#5B6D7A' }}>このカレンダーは航海日誌に出していないので、移すと Google でだけ見えます。</span>
                   )}
                 </label>
               )}
@@ -1503,7 +1541,7 @@ function VoyageLog() {
 
               {form._gcal && (
                 <p className="text-[11px] leading-relaxed rounded-lg p-2" style={{ background: 'rgba(60,90,110,0.08)', border: '1px solid var(--chart-line)', color: '#3C4E5C' }}>
-                  📆 Googleカレンダー「{form._gcal.calName}」の予定を直します（Google にすぐ書きます）。{form._gcal.recurring ? '繰り返しの予定は、この回だけ直します。' : ''}
+                  📆 Googleカレンダー「{form._gcal.calName}」の予定を直します（Google にすぐ書きます）。{form._gcal.recurring ? '繰り返しの予定は、この回だけ直します（ほかのカレンダーには移せません）。' : ''}
                 </p>
               )}
               {!form._gcal && !form.dest && (
@@ -1742,7 +1780,7 @@ function VoyageLog() {
                 className="flex-1 py-2.5 rounded-lg text-sm font-medium"
                 style={{ background: 'var(--ink-deep)', color: 'var(--parchment)' }}
               >
-                {!form.id && form.dest ? 'Google に足す' : '保存'}
+                {form._gcal ? (form.dest !== undefined && form.dest !== gcalDestKey(form._gcal.account, form._gcal.calId) ? '移す' : '保存') : form.dest ? (form.id ? 'Google に移す' : 'Google に足す') : '保存'}
               </button>
             </div>
           </div>
