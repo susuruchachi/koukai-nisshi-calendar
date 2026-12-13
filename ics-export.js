@@ -83,12 +83,14 @@ function eventToVEVENT(ev) {
   return lines.join('\r\n');
 }
 
-function buildICS(eventList) {
+function buildICS(eventList, calName) {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//Koukai Nisshi//Personal Calendar//JA',
     'CALSCALE:GREGORIAN',
+    // カレンダーの名前（取り込む側が、新しいカレンダーの名前に使う）
+    ...(calName ? [`X-WR-CALNAME:${escapeICSText(calName)}`] : []),
     ...eventList.map(eventToVEVENT),
     'END:VCALENDAR',
   ];
