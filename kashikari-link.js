@@ -15,7 +15,7 @@
   };
   const KEY = 'koukai-nisshi-kashikari', CACHE = 'koukai-nisshi-kashikari-feed';
   const okCode = (c) => /^[A-Za-z0-9]{20,40}$/.test(c || '');
-  let db = null, unsub = null, pushTimer = null, pushedKey = '';
+  let db = null, unsub = null, pushTimer = null, pushedKey = '', remoteKoukai = null;
   const listeners = new Set();
   const st = { code: '', feed: [], feedItems: [], warn: null, feedAt: 0, koukaiAt: 0, error: '', ready: false };
   try {
@@ -43,21 +43,26 @@
   }
   function watch() {
     if (unsub) { try { unsub(); } catch (e) {} unsub = null; }
-    st.ready = false; st.error = '';
+    st.ready = false; st.error = ''; remoteKoukai = null;
     if (!st.code) { st.feed = []; st.warn = null; emit(); return; }
     const d = dbOf();
     if (!d) { st.error = 'Firebase を読み込めませんでした'; emit(); return; }
     const code = st.code;
     unsub = d.collection('kashikari_links').doc(code).onSnapshot((snap) => {
       if (code !== st.code) return;
+      // 自分が書いたばかり（まだサーバーに届いていない）のは、読み直すだけにして送り直さない
+      if (snap.metadata && snap.metadata.hasPendingWrites) return;
       if (!snap.exists) { st.error = 'その連携コードは見つかりません（すする帳簿で連携をやめたかも）'; st.feed = []; st.warn = null; st.ready = true; emit(); return; }
       const x = snap.data();
+      const wasReady = st.ready && !st.error;
+      remoteKoukai = JSON.stringify(Array.isArray(x.koukai) ? x.koukai : []);
       st.feed = Array.isArray(x.feed) ? x.feed : [];
       st.warn = x.warn || null; st.feedAt = x.feedAt || 0; st.koukaiAt = x.koukaiAt || 0; st.ready = true; st.error = '';
       try { localStorage.setItem(CACHE, JSON.stringify({ code, feed: st.feed, warn: st.warn, feedAt: st.feedAt })); } catch (e) {}
       emit();
-      pushedKey = ''; // 文書が変わったら、こちらの予定も送り直せるように
-      if (lastEvents) pushKoukai(lastEvents);
+      // 送り直すのは、はじめて読めたときだけ（それまで送れずに待っていた分）。
+      // 文書が変わるたびに送り直すと、koukaiAt が毎回変わるので自分の書き込みでまた動き、ずっと書き続けてしまう（読み込み枠が尽きる）
+      if (!wasReady && lastEvents) pushKoukai(lastEvents);
     }, (e) => { st.error = '読めませんでした（' + (e.code || e.message) + '）'; st.ready = true; emit(); });
   }
   // 連携コードを入れる（fromAccount：アカウントから届いたとき。アカウントには書き戻さない）
@@ -99,8 +104,10 @@
         });
       });
       out.sort((a, b) => a.date.localeCompare(b.date));
-      const list = out.slice(0, 300), key = JSON.stringify([st.code, list]);
+      const list = out.slice(0, 300), listJson = JSON.stringify(list), key = JSON.stringify([st.code, list]);
       if (key === pushedKey) return;
+      // すする帳簿の文書に、もう同じ中身が入っていれば書かない（ほかの端末の航海日誌が送ってくれたときなど）
+      if (listJson === remoteKoukai) { pushedKey = key; return; }
       const d = dbOf();
       if (!d) return;
       pushedKey = key;
