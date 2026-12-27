@@ -16,6 +16,10 @@
   const KEY = 'koukai-nisshi-kashikari', CACHE = 'koukai-nisshi-kashikari-feed';
   const okCode = (c) => /^[A-Za-z0-9]{20,40}$/.test(c || '');
   let db = null, unsub = null, pushTimer = null, pushedKey = '', remoteKoukai = null;
+  // 送るのを断られたとき：少し待って送り直す（3回まで。それでもだめなら、中身が変わるか、開き直すまで送らない）
+  const RETRY_WAITS = [5000, 30000, 120000];
+  let readOk = false; // 連携の文書が読めている（読めたら、送ってよい）
+  let failKey = '', failCount = 0, retryTimer = null, sendError = '';
   const listeners = new Set();
   const st = { code: '', feed: [], feedItems: [], warn: null, feedAt: 0, koukaiAt: 0, error: '', ready: false };
   try {
@@ -41,9 +45,18 @@
     db = app.firestore();
     return db;
   }
+  function clearFail() {
+    clearTimeout(retryTimer); retryTimer = null;
+    failKey = ''; failCount = 0;
+  }
+  function showSendError(msg) {
+    sendError = msg;
+    if (readOk && st.error !== msg) { st.error = msg; emit(); }
+  }
   function watch() {
     if (unsub) { try { unsub(); } catch (e) {} unsub = null; }
-    st.ready = false; st.error = ''; remoteKoukai = null;
+    clearFail(); sendError = '';
+    st.ready = false; st.error = ''; remoteKoukai = null; readOk = false;
     if (!st.code) { st.feed = []; st.warn = null; emit(); return; }
     const d = dbOf();
     if (!d) { st.error = 'Firebase を読み込めませんでした'; emit(); return; }
@@ -52,18 +65,21 @@
       if (code !== st.code) return;
       // 自分が書いたばかり（まだサーバーに届いていない）のは、読み直すだけにして送り直さない
       if (snap.metadata && snap.metadata.hasPendingWrites) return;
-      if (!snap.exists) { st.error = 'その連携コードは見つかりません（すする帳簿で連携をやめたかも）'; st.feed = []; st.warn = null; st.ready = true; emit(); return; }
+      if (!snap.exists) { readOk = false; st.error = 'その連携コードは見つかりません（すする帳簿で連携をやめたかも）'; st.feed = []; st.warn = null; st.ready = true; emit(); return; }
       const x = snap.data();
-      const wasReady = st.ready && !st.error;
+      const first = !readOk;
+      readOk = true;
+      if (first) clearFail();
       remoteKoukai = JSON.stringify(Array.isArray(x.koukai) ? x.koukai : []);
       st.feed = Array.isArray(x.feed) ? x.feed : [];
-      st.warn = x.warn || null; st.feedAt = x.feedAt || 0; st.koukaiAt = x.koukaiAt || 0; st.ready = true; st.error = '';
+      st.warn = x.warn || null; st.feedAt = x.feedAt || 0; st.koukaiAt = x.koukaiAt || 0; st.ready = true; st.error = sendError;
       try { localStorage.setItem(CACHE, JSON.stringify({ code, feed: st.feed, warn: st.warn, feedAt: st.feedAt })); } catch (e) {}
       emit();
       // 送り直すのは、はじめて読めたときだけ（それまで送れずに待っていた分）。
       // 文書が変わるたびに送り直すと、koukaiAt が毎回変わるので自分の書き込みでまた動き、ずっと書き続けてしまう（読み込み枠が尽きる）
-      if (!wasReady && lastEvents) pushKoukai(lastEvents);
-    }, (e) => { st.error = '読めませんでした（' + (e.code || e.message) + '）'; st.ready = true; emit(); });
+      // 送るのを断られたあとも、元の中身にもどった文書がここに届く。それを「はじめて読めた」と数えると止まらなくなるので、readOk で見分ける
+      if (first && lastEvents) pushKoukai(lastEvents);
+    }, (e) => { readOk = false; st.error = '読めませんでした（' + (e.code || e.message) + '）'; st.ready = true; emit(); });
   }
   // 連携コードを入れる（fromAccount：アカウントから届いたとき。アカウントには書き戻さない）
   function setCode(code, fromAccount) {
@@ -84,36 +100,54 @@
   let lastEvents = null;
   function pushKoukai(events) {
     lastEvents = events;
-    if (!st.code || !st.ready || st.error) return;
+    if (!st.code || !readOk) return;
     clearTimeout(pushTimer);
-    pushTimer = setTimeout(() => {
-      const from = todayKey(), to = addDaysToKey(from, 180), out = [];
-      (events || []).forEach((ev) => {
-        const budget = +ev.budget || 0, income = +ev.income || 0;
-        if (!budget && !income) return;
-        let occ = [];
-        try { occ = expandEventOccurrences(ev, addDaysToKey(from, -30), to); } catch (e) { occ = []; }
-        const seen = new Set();
-        occ.forEach((o) => {
-          const start = o.instanceDate || o.occurrenceDate;
-          if (seen.has(start)) return; // 何日か続く予定は、はじめの日で1つ
-          seen.add(start);
-          const end = o.spanEnd && o.spanEnd > start ? o.spanEnd : '';
-          if ((end || start) < from) return;
-          out.push({ id: `${ev.id}_${start}`, title: ev.title || '', date: start, end, budget, income });
-        });
+    pushTimer = setTimeout(() => sendKoukai(false), 1200);
+  }
+  // retry：断られて待ったあとの送り直し
+  function sendKoukai(retry) {
+    if (!st.code || !readOk) return;
+    const events = lastEvents;
+    const from = todayKey(), to = addDaysToKey(from, 180), out = [];
+    (events || []).forEach((ev) => {
+      const budget = +ev.budget || 0, income = +ev.income || 0;
+      if (!budget && !income) return;
+      let occ = [];
+      try { occ = expandEventOccurrences(ev, addDaysToKey(from, -30), to); } catch (e) { occ = []; }
+      const seen = new Set();
+      occ.forEach((o) => {
+        const start = o.instanceDate || o.occurrenceDate;
+        if (seen.has(start)) return; // 何日か続く予定は、はじめの日で1つ
+        seen.add(start);
+        const end = o.spanEnd && o.spanEnd > start ? o.spanEnd : '';
+        if ((end || start) < from) return;
+        out.push({ id: `${ev.id}_${start}`, title: ev.title || '', date: start, end, budget, income });
       });
-      out.sort((a, b) => a.date.localeCompare(b.date));
-      const list = out.slice(0, 300), listJson = JSON.stringify(list), key = JSON.stringify([st.code, list]);
-      if (key === pushedKey) return;
-      // すする帳簿の文書に、もう同じ中身が入っていれば書かない（ほかの端末の航海日誌が送ってくれたときなど）
-      if (listJson === remoteKoukai) { pushedKey = key; return; }
-      const d = dbOf();
-      if (!d) return;
-      pushedKey = key;
-      d.collection('kashikari_links').doc(st.code).update({ koukai: list, koukaiAt: Date.now() })
-        .catch((e) => { pushedKey = ''; st.error = '送れませんでした（' + (e.code || e.message) + '）'; emit(); });
-    }, 1200);
+    });
+    out.sort((a, b) => a.date.localeCompare(b.date));
+    const list = out.slice(0, 300), listJson = JSON.stringify(list), key = JSON.stringify([st.code, list]);
+    if (key === pushedKey) return;
+    // すする帳簿の文書に、もう同じ中身が入っていれば書かない（ほかの端末の航海日誌が送ってくれたときなど）
+    if (listJson === remoteKoukai) { pushedKey = key; clearFail(); showSendError(''); return; }
+    if (key !== failKey) clearFail(); // 中身が変わったら、はじめから数え直す
+    else if (!retry) return; // 断られたのと同じ中身：送り直しを待っているか、もうあきらめた
+    const d = dbOf();
+    if (!d) return;
+    pushedKey = key;
+    const code = st.code;
+    d.collection('kashikari_links').doc(code).update({ koukai: list, koukaiAt: Date.now() }).then(() => {
+      if (pushedKey !== key || code !== st.code) return;
+      remoteKoukai = listJson; // 書けたことは onSnapshot では届かないので、ここで覚える（前の中身にもどしたときも送れるように）
+      clearFail(); showSendError('');
+    }, (e) => {
+      if (pushedKey !== key || code !== st.code) return; // もう新しい中身を送っている
+      pushedKey = '';
+      failKey = key; failCount += 1;
+      const wait = RETRY_WAITS[failCount - 1];
+      showSendError('送れませんでした（' + (e.code || e.message) + '）。' + (wait ? '少し待って、もう一度送ります' : 'ページを開き直すか、お金の付いた予定を変えると、また送ります'));
+      clearTimeout(retryTimer);
+      retryTimer = wait ? setTimeout(() => sendKoukai(true), wait) : null;
+    });
   }
 
   window.KashikariLink = {
