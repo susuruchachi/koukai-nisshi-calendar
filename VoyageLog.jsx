@@ -157,6 +157,14 @@ function VoyageLog() {
   const persistRef = useRef(null);
   useEffect(() => { if (window.KoukaiGcal) window.KoukaiGcal.attach(() => eventsRef.current, (next) => (persistRef.current ? persistRef.current(next) : null)); }, []);
   useEffect(() => { if (loaded && window.KoukaiGcal) window.KoukaiGcal.changed(); }, [events, loaded]);
+  // ✅ Google の「航海日誌 やること」カレンダーから来たタスクを入れる（ほかの端末にも送る）
+  useEffect(() => {
+    if (!window.KoukaiGcal || !window.KoukaiGcal.attachTasks) return;
+    window.KoukaiGcal.attachTasks(() => tasksRef.current, (next) => {
+      tasksRef.current = next; setTasksMap(next); saveMap(TASKS_KEY, next);
+      if (window.VoyageSync) window.VoyageSync.pushMap('tasks', next);
+    });
+  }, []);
   // 予算・入るお金のついた予定を、すする帳簿に送る
   useEffect(() => { if (loaded && window.KashikariLink) window.KashikariLink.pushKoukai(events); }, [events, loaded, kl && kl.code, kl && kl.ready]);
   useEffect(() => { if (window.__kashikariLinked) { window.__kashikariLinked = false; showToast('💰 すする帳簿と連携しました'); } }, []);
@@ -264,12 +272,13 @@ function VoyageLog() {
   const writeMap = useCallback((kind, id, value) => {
     const isTask = kind === 'tasks';
     const ref = isTask ? tasksRef : goalsRef;
-    const next = { ...ref.current, [id]: { ...value, at: Date.now() } };
+    const next = { ...ref.current, [id]: { ...value, at: Math.max(Date.now(), ((ref.current[id] || {}).at || 0) + 1) } };
     delete next[id].id;
     ref.current = next;
     (isTask ? setTasksMap : setGoalsMap)(next);
     if (!saveMap(isTask ? TASKS_KEY : GOALS_KEY, next)) showToast('保存に失敗しました', 'error');
     if (window.VoyageSync) window.VoyageSync.pushMap(kind, next);
+    if (isTask && window.KoukaiGcal && window.KoukaiGcal.taskChanged) window.KoukaiGcal.taskChanged(id);
   }, [showToast]);
   const saveTask = useCallback((t) => {
     const id = t.id || generateId();
@@ -1945,7 +1954,7 @@ function VoyageLog() {
                         {a.calendars.length > 0 ? (
                           <>
                             <p className="text-[11px]" style={{ opacity: 0.8 }}>ここに出すカレンダー</p>
-                            {a.calendars.filter((c) => c.id !== gc.calId).map((c) => {
+                            {a.calendars.filter((c) => c.id !== gc.calId && !window.KoukaiGcal.isTaskCal(c)).map((c) => {
                               const on = (a.selected || []).includes(c.id);
                               return (
                                 <label key={c.id} className="flex items-center gap-2 text-xs">
@@ -1957,6 +1966,20 @@ function VoyageLog() {
                             })}
                           </>
                         ) : !a.needsAuth && <p className="text-[11px]" style={{ opacity: 0.7 }}>カレンダーを読んでいます…</p>}
+                        {gc.taskCal && gc.taskCal.account === a.email && (
+                          <p className="text-[11px]">{gc.taskError ? `⚠️ やることを同期できません（${gc.taskError}）` : `✅ やることを「航海日誌 やること」カレンダーと同期しています（${gc.taskCount}件）`}</p>
+                        )}
+                        {!a.needsAuth && a.calendars.length > 0 && !gc.accounts.some((x) => x.calendars.some(window.KoukaiGcal.isTaskCal)) && (
+                          <button
+                            onClick={async () => {
+                              try { await window.KoukaiGcal.createTaskCalendar(a.email); showToast('✅ やることの共有を始めました'); }
+                              catch (e) { showToast(`作れませんでした（${e.message}）`, 'error'); }
+                            }}
+                            className="w-full text-[11px] py-1.5 rounded-md" style={{ border: '1px dashed var(--chart-line)' }}
+                          >
+                            ✅ このアカウントで「やること」を共有する
+                          </button>
+                        )}
                       </div>
                     ))}
                     <button

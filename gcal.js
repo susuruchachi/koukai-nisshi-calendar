@@ -54,6 +54,7 @@
     accounts: [], feedItems: [], pushed: 0, calId: ls.get(K.cal, ''),
     failed: [], // Google に送れなかった予定 [{ title, message }]
     fromGoogle: 0, // 前の同期で Google から航海日誌に入れた数
+    taskCal: null, taskCount: 0, // ✅「航海日誌 やること」カレンダー { account, id } と、その件数
     feedFrom: '', // 'here'（この端末で読んだ）・'shared'（ほかの端末が読んだ分）
   };
   let feed = cache.feed || [], feedAt = cache.feedAt || cache.at || 0;
@@ -579,7 +580,7 @@
      if (r0.needsAuth) { feed.filter((x) => x.ev && x.ev.gcal && x.ev.gcal.account === a.email).forEach((x) => next.push(x)); continue; } // つなげなかったアカウントは、前に読んだ分のまま
      for (const id of a.selected || []) {
       const cal = r0.calendars.find((c) => c.id === id);
-      if (!cal || id === st.calId) continue;
+      if (!cal || id === st.calId || isTaskCal(cal)) continue; // やることはタスクとして出すので、予定には出さない
       let page = '';
       for (let g = 0; g < 4; g++) {
         const q = `singleEvents=true&orderBy=startTime&maxResults=2500&timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}${page ? '&pageToken=' + encodeURIComponent(page) : ''}`;
@@ -591,6 +592,107 @@
     }
     feed = next; feedAt = Date.now(); st.feedFrom = 'here';
     shareFeed();
+  }
+
+  // ---------- ✅ やること ⇄ Google の「航海日誌 やること」カレンダー ----------
+  // Claude などが、このカレンダーに終日の予定を1つ足す → 航海日誌のタスクになる。航海日誌で完了にする → 予定の名前の頭に「✅ 」が付く
+  // ・どのアカウントのカレンダーかは、名前で見分ける（設定は増やさない）。読むのは7日前〜14日先だけ。日付と名前だけ見る（時刻は見ない）
+  // ・送るのは、このカレンダーから来たタスク（id が 'gt_' ＋ Google の予定の id）だけ。航海日誌で自分が足したタスクは送らない
+  // ・タスクの id も at も Google の予定から決まるので、何台で読んでも同じになり、二重にならない
+  // ・名前・日付・完了がちがうときだけ書く。書いたあとも同じにならない予定は、開いている間はもう書かない（書き続けないため）
+  const TASK_CAL = '航海日誌 やること';
+  const isTaskCal = (c) => !!c && c.name === TASK_CAL;
+  const DONE_MARK = /^[\s]*(?:✅|☑|✔)\uFE0F?\s*/;
+  let getTasks = null, applyTasks = null;
+  const taskStuck = new Set();
+  function findTaskCal() {
+    for (const a of cfg.accounts) {
+      if (rtOf(a.email).needsAuth || rtOf(a.email).error) continue;
+      const c = rtOf(a.email).calendars.find((x) => isTaskCal(x) && x.canEdit);
+      if (c) return { account: a.email, id: c.id };
+    }
+    return null;
+  }
+  const taskTitle = (s) => String(s || '').replace(DONE_MARK, '').trim() || '（名前なし）';
+  function readTaskEvent(it) {
+    const timed = !it.start.date;
+    return { title: taskTitle(it.summary), done: DONE_MARK.test(it.summary || ''), due: timed ? localParts(it.start.dateTime).date : it.start.date, timed };
+  }
+  const taskKey = (t, timed) => JSON.stringify([taskTitle(t.title), !!t.done, timed ? '' : t.due || '']);
+  async function syncTasks() {
+    const cal = getTasks && applyTasks ? findTaskCal() : null;
+    st.taskCal = cal;
+    if (!cal) return;
+    const path = `/calendars/${encodeURIComponent(cal.id)}/events`;
+    const d = new Date(), day = (n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n).toISOString();
+    const items = [];
+    let page = '';
+    for (let g = 0; g < 4; g++) {
+      const j = await api(`${path}?singleEvents=true&showDeleted=true&maxResults=250&timeMin=${encodeURIComponent(day(-7))}&timeMax=${encodeURIComponent(day(15))}${page ? '&pageToken=' + encodeURIComponent(page) : ''}`, {}, cal.account);
+      items.push(...(j.items || []));
+      if (!j.nextPageToken) break; page = j.nextPageToken;
+    }
+    // ① Google → 航海日誌
+    const edits = {}, sends = [], removes = [];
+    const now = getTasks();
+    for (const it of items) {
+      const id = 'gt_' + it.id, t = now[id], at = Date.parse(it.updated || '') || 1;
+      if (it.status === 'cancelled') { if (t && !t.deleted) edits[id] = { deleted: true, at: Math.max(at, (t.at || 0) + 1) }; continue; }
+      if (!it.start) continue;
+      if (t && t.deleted) { removes.push(it.id); continue; } // 航海日誌で消した → Google からも消す
+      const g = readTaskEvent(it);
+      let cur = t;
+      if (!t) {
+        const notes = String(it.description || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').trim();
+        cur = edits[id] = { title: g.title, due: g.due, dueTime: '', done: g.done, doneAt: g.done ? at : 0, alarm: null, notes, goalId: '', at };
+      } else if ((taskKey(t, g.timed) !== taskKey(g, g.timed) || t.due !== g.due) && at > (t.at || 0)) {
+        // Google の方が新しい。ただし航海日誌で付けた完了は消さない（送る前に名前が直されたときのため）
+        const done = !!t.done || g.done;
+        cur = { ...t, title: g.title, due: g.due, done, doneAt: done ? t.doneAt || at : 0, at };
+        if (taskKey(cur, g.timed) !== taskKey(t, g.timed) || cur.due !== t.due) edits[id] = cur;
+      }
+      const key = taskKey(cur, g.timed);
+      if (key !== taskKey(g, g.timed) && !taskStuck.has(id + key)) sends.push({ it, id, cur, key, timed: g.timed });
+    }
+    const put = (map) => {
+      if (!Object.keys(map).length) return;
+      const next = { ...getTasks() };
+      Object.entries(map).forEach(([id, v]) => { next[id] = v; });
+      applyTasks(next);
+    };
+    put(edits);
+    // ② 航海日誌 → Google（完了・名前・日付がちがうものだけ）
+    const after = {};
+    await pool(sends, 4, async ({ it, id, cur, key, timed }) => {
+      const body = { summary: (cur.done ? '✅ ' : '') + taskTitle(cur.title) };
+      if (!timed && cur.due && cur.due !== it.start.date) { body.start = { date: cur.due }; body.end = { date: addDaysToKey(cur.due, 1) }; }
+      const r = await api(`${path}/${encodeURIComponent(it.id)}`, { method: 'PATCH', body }, cal.account);
+      if (!r || !r.start || taskKey(readTaskEvent(r), timed) !== key) { taskStuck.add(id + key); return; }
+      // 端末の時計がずれていても、次に変えた分が古いとみなされないように、Google の時刻に合わせておく（1回だけ）
+      const t = getTasks()[id], at = Date.parse(r.updated || '') || 0;
+      if (!t || t.deleted) return;
+      if (t.at === cur.at) { if (at > t.at) after[id] = { ...t, at }; }
+      else if (at >= t.at) after[id] = { ...t, at: at + 1 }; // 送っている間にまた変えた（すぐ完了を戻したなど）→ その変えた分を新しい方にして、次の同期で送る
+    });
+    put(after);
+    await pool(removes, 4, async (gidv) => {
+      try { await api(`${path}/${encodeURIComponent(gidv)}`, { method: 'DELETE' }, cal.account); } catch (e) { if (e.needsUi || (e.status !== 404 && e.status !== 410)) throw e; }
+    });
+    st.taskCount = items.filter((x) => x.status !== 'cancelled').length;
+  }
+  // ボタンから：そのアカウントに「航海日誌 やること」カレンダーを作る（もうあれば作らない）
+  let creatingTaskCal = null; // 続けて押しても、2つ作らない
+  function createTaskCalendar(email) {
+    if (!creatingTaskCal) creatingTaskCal = makeTaskCalendar(email).finally(() => { creatingTaskCal = null; });
+    return creatingTaskCal;
+  }
+  async function makeTaskCalendar(email) {
+    await ensureTokenFor(email);
+    await loadCalendars(email);
+    if (!rtOf(email).calendars.some(isTaskCal)) {
+      await api('/calendars', { method: 'POST', body: { summary: TASK_CAL, description: '航海日誌のやること。終日の予定を足すと航海日誌のタスクになり、完了にすると名前の頭に ✅ が付きます', timeZone: tz } }, email);
+    }
+    return sync(false);
   }
 
   const saveCache = () => ls.set(K.cache, { at: st.lastSync, feed, feedAt, cals: Object.fromEntries(cfg.accounts.map((a) => [a.email, rtOf(a.email).calendars])) });
@@ -663,6 +765,8 @@
           await pullOwn(calId, sent);
           await push(calId, sent);
         }
+        // やることが読めなくても、予定の同期は続ける
+        try { await syncTasks(); st.taskError = ''; } catch (e) { st.taskError = e.needsUi ? 'つなぎ直してください' : e.message || String(e); }
         await pull();
         st.lastSync = Date.now();
         saveCache();
@@ -733,7 +837,7 @@
   function writableCalendars() {
     const out = [];
     cfg.accounts.forEach((a) => (rtOf(a.email).calendars || []).forEach((c) => {
-      if (!c.canEdit || c.id === st.calId || c.name === '航海日誌') return;
+      if (!c.canEdit || c.id === st.calId || c.name === '航海日誌' || isTaskCal(c)) return;
       out.push({ account: a.email, calId: c.id, name: c.name, color: c.color, primary: !!c.primary, shown: (a.selected || []).includes(c.id) });
     }));
     return out;
@@ -772,6 +876,10 @@
     // VoyageLog から：今の予定を読む関数と、Google で変わった予定を入れる関数（persist）
     attach(fn, applyFn) { getEvents = fn; if (applyFn) applyEvents = applyFn; if (cfg.on) setTimeout(() => sync(false), 1500); },
     changed() { if (!cfg.on) return; clearTimeout(pushTimer); pushTimer = setTimeout(() => sync(false), 4000); },
+    // ✅ やること：VoyageLog から、今のタスクを読む関数と入れる関数。taskChanged は、画面でタスクを変えたとき（Google から来たタスクだけ）
+    attachTasks(fn, applyFn) { getTasks = fn; applyTasks = applyFn; },
+    taskChanged(id) { if (!cfg.on || !st.taskCal || !String(id).startsWith('gt_')) return; clearTimeout(pushTimer); pushTimer = setTimeout(() => sync(false), 800); },
+    createTaskCalendar, isTaskCal,
     // つなぐ（ボタンから：許可の画面を出す）・切る
     connect() { cfg.on = true; saveCfg(); emit(); return sync(true); },
     disconnect() { cfg.on = false; saveCfg(); st.error = ''; Object.keys(tokens).forEach(dropToken); emit(); },
